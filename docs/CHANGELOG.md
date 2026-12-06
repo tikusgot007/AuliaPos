@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 2026-12-06 — Nomor order: blok 9999 menjadi 10000 (B0106 = 110106)
+
+- **Perubahan aturan**: pemetaan tampilan nomor order berubah dari blok 9999 ke blok 10000. `format_no_order`/`parse_no_order` (dan salinan JS di kasir + layout) kini memakai huruf = blok 10.000 dan suffix 4 digit. `B0106 = 110106` (sebelumnya 110105), `B0000` valid, `A0000` tetap ditolak (bertabrakan dengan angka polos 100000). Angka polos <= 100000 tetap tampil apa adanya; `A0001 = 100001` tidak berubah.
+- **File diubah**: `app/Helpers/order_helper.php` (format + parse: ukuran blok `10000`, lebar suffix dipisah dari ukuran blok dan tetap 4 digit), `public/assets/js/kasir-shared.js` (`formatNoOrder`), `app/Views/layout/main.php` (`formatNoOrder`/`parseNoOrder`), `tests/unit/OrderHelperTest.php` (provider + kasus baru).
+- **Data lama dimigrasi di Tahap 1 (2026-12-06)**: 137 baris `transaksi` (no_order >= 110000) di produksi digeser agar label tetap sama (`110105 -> 110106`, dst.). Backup pra-eksekusi: `prod-aulia_kasirdb_PREEXEC_20261206_105900.sql`.
+- **Tidak berubah**: cara nomor dibuat (`max + 1`, integer), skema database, tampilan `no_order` mentah di halaman Laporan, dan pengiriman nomor dari kasir (nilai mentah).
+- **Ditunda**: perbaikan format nomor order pada cetak thermal (nota/ticket).
+
 ## 2026-11-22 — Auto-SELESAI transaksi lunas setelah 7 hari
 
 - **Aturan bisnis baru**: transaksi berstatus PROSES yang sudah LUNAS dan berumur >= 7 hari (dihitung dari tanggal transaksi) otomatis menjadi SELESAI. Sebelumnya SELESAI hanya lewat tombol, sehingga ratusan transaksi lunas menumpuk di PROSES. Ini satu-satunya pengecualian aturan "lunas tidak langsung selesai"; tombol Selesai manual tetap ada.

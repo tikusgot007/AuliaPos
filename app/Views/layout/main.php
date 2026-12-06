@@ -1060,40 +1060,37 @@
         function formatNoOrder(noOrder) {
             if (!noOrder) return '-';
             const ambang = 100000;
-            const siklus = 9999;
+            const blok = 10000;
             if (noOrder <= ambang) return String(noOrder);
-            const posisi = noOrder - ambang;
-            const indexSiklus = Math.floor((posisi - 1) / siklus);
-            const nomorDalamSiklus = ((posisi - 1) % siklus) + 1;
+            const indexHuruf = Math.floor((noOrder - ambang) / blok);
+            const suffix = noOrder % blok;
             let huruf = '';
-            let num = indexSiklus + 1;
+            let num = indexHuruf + 1;
             while (num > 0) {
                 num--;
                 huruf = String.fromCharCode(65 + (num % 26)) + huruf;
                 num = Math.floor(num / 26);
             }
-            const panjangDigit = String(siklus).length;
-            return huruf + String(nomorDalamSiklus).padStart(panjangDigit, '0');
+            return huruf + String(suffix).padStart(4, '0');
         }
 
         function parseNoOrder(formatted) {
             const ambang = 100000;
-            const siklus = 9999;
+            const blok = 10000;
 
             formatted = formatted.trim().toUpperCase();
 
             // 🔥 Jika input adalah angka murni
             if (/^\d+$/.test(formatted)) {
-                return parseInt(formatted);
+                return parseInt(formatted, 10);
             }
 
-            // 🔥 Jika input adalah format huruf + angka (contoh: A4295)
-            const match = formatted.match(/^([A-Z]+)(\d+)$/);
+            // 🔥 Jika input adalah format huruf + angka (contoh: B0106)
+            const match = formatted.match(/^([A-Z]{1,3})(\d{1,4})$/);
             if (!match) return null;
 
             const hurufStr = match[1];
-            const angkaStr = match[2];
-            const nomorDalamSiklus = parseInt(angkaStr);
+            const suffix = parseInt(match[2], 10);
 
             // Konversi huruf ke angka (A=1, B=2, ...)
             let indexSiklus = 0;
@@ -1102,8 +1099,10 @@
             }
             indexSiklus -= 1; // Karena A = 0
 
-            const posisi = (indexSiklus * siklus) + nomorDalamSiklus;
-            return ambang + posisi;
+            // A0000 bertabrakan dengan angka polos 100000; tolak.
+            if (indexSiklus === 0 && suffix === 0) return null;
+
+            return ambang + (indexSiklus * blok) + suffix;
         }
     </script>
 
