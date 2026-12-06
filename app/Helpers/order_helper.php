@@ -3,24 +3,26 @@
 
 if (!function_exists('format_no_order')) {
     /**
-     * Mengubah no_order integer (naik terus) menjadi format siklus huruf,
-     * dijangkarkan mulai tepat dari $ambang supaya nomor terasa intuitif
-     * (langsung mencerminkan selisih dari titik ambang), bukan melanjutkan
-     * hitungan siklus dari 1 (yang menyebabkan offset ganjil).
+     * Mengubah no_order integer (naik terus) menjadi format blok huruf.
+     * Setiap huruf mewakili blok 10.000 nomor; suffix adalah nomor dalam
+     * blok (0..9999, 4 digit). Titik jangkar tetap $ambang (default 100000).
      *
-     * Contoh dengan ambang=100000, siklus=9999:
+     * Contoh dengan ambang=100000, siklus=10000:
      *   100000 dan di bawahnya -> ditampilkan apa adanya (tanpa huruf)
      *   100001 -> A0001
-     *   100018 -> A0018
+     *   100106 -> A0106
      *   109999 -> A9999
-     *   110000 -> B0001
+     *   110000 -> B0000
+     *   110106 -> B0106
+     *   119999 -> B9999
+     *   120000 -> C0000
      *
      * @param int $no_order Nomor order asli dari database (integer, terus naik)
-     * @param int $siklus Jumlah nomor per siklus sebelum ganti huruf (default 9999)
+     * @param int $siklus Ukuran blok nomor per huruf (default 10000)
      * @param int $ambang Batas bawah; di bawah/sama dengan ini tidak dikonversi (default 100000)
-     * @return string Format tampilan, misal "A0018"
+     * @return string Format tampilan, misal "A0106"
      */
-    function format_no_order(int $no_order, int $siklus = 9999, int $ambang = 100000): string
+    function format_no_order(int $no_order, int $siklus = 10000, int $ambang = 100000): string
     {
         if ($no_order < 1) {
             return (string) $no_order; // jaga-jaga kalau ada nilai tidak wajar
@@ -31,15 +33,18 @@ if (!function_exists('format_no_order')) {
             return (string) $no_order;
         }
 
-        $posisi = $no_order - $ambang; // 1, 2, 3, ... dihitung ulang dari titik ambang
+        $offset = $no_order - $ambang; // 1, 2, 3, ... dihitung dari titik ambang
 
-        $indexSiklus = intdiv($posisi - 1, $siklus);       // 0, 1, 2, ...
-        $nomorDalamSiklus = (($posisi - 1) % $siklus) + 1; // 1 s/d $siklus
+        $indexSiklus = intdiv($offset, $siklus); // 0, 1, 2, ... (A, B, C, ...)
+        $suffix = $offset % $siklus;             // 0 .. siklus-1
 
         $huruf = angka_ke_huruf($indexSiklus);
-        $panjangDigit = strlen((string) $siklus); // otomatis menyesuaikan lebar padding
 
-        return $huruf . str_pad((string) $nomorDalamSiklus, $panjangDigit, '0', STR_PAD_LEFT);
+        // Lebar suffix DIPISAH dari ukuran blok: blok 10000 butuh 4 digit,
+        // bukan strlen("10000") = 5. Untuk blok 10000 -> strlen("9999") = 4.
+        $panjangDigit = strlen((string) ($siklus - 1));
+
+        return $huruf . str_pad((string) $suffix, $panjangDigit, '0', STR_PAD_LEFT);
     }
 }
 
@@ -175,52 +180,62 @@ if (!function_exists('tanggal_singkat')) {
 
 if (!function_exists('parse_no_order')) {
     /**
-     * Kebalikan dari format_no_order(): mengubah "A0018" kembali ke integer asli.
+     * Kebalikan dari format_no_order(): mengubah "B0106" kembali ke integer asli.
      * Berguna kalau suatu saat perlu pencarian transaksi berdasarkan format tampilan.
+     * Berlaku untuk aturan blok 10.000 (suffix 0000-9999).
      *
      * Hanya menerima nomor yang memang bisa dihasilkan format_no_order():
-     * nomor dalam siklus harus 1..$siklus (jadi "A0000" dan "A10000" ditolak --
-     * "A10000" sebelumnya bertabrakan dengan "B0001" ke nomor internal yang sama).
-     * Bentuk pendek tanpa nol di depan ("A1") tetap diterima sebagai "A0001".
-     * Huruf dibatasi 3 karakter dan angka polos 9 digit supaya hasil tidak
-     * melewati batas integer (sebelumnya bisa memicu TypeError / terpotong diam-diam).
+     * suffix dalam blok harus 0..$siklus-1 (4 digit untuk blok 10000);
+     * "A0000" ditolak karena memetakan ke angka polos $ambang (100000),
+     * sedangkan "B0000", "C0000", dst valid. Bentuk pendek tanpa nol di depan
+     * ("A1", "B1") tetap diterima. Huruf dibatasi 3 karakter dan angka polos
+     * 9 digit supaya hasil tidak melewati batas integer (sebelumnya bisa
+     * memicu TypeError / terpotong diam-diam).
      *
-     * @param string $formatted Contoh: "A0018" atau angka polos "71103"
-     * @param int $siklus Harus sama dengan yang dipakai saat format_no_order()
-     * @param int $ambang Harus sama dengan yang dipakai saat format_no_order()
+     * @param string $formatted Contoh: "B0106" atau angka polos "71103"
+     * @param int $siklus Harus sama dengan yang dipakai saat format_no_order() (default 10000)
+     * @param int $ambang Harus sama dengan yang dipakai saat format_no_order() (default 100000)
      * @return int|null null jika format tidak valid
      */
-    function parse_no_order(string $formatted, int $siklus = 9999, int $ambang = 100000): ?int
+    function parse_no_order(string $formatted, int $siklus = 10000, int $ambang = 100000): ?int
     {
         $formatted = trim($formatted);
+
+        if ($formatted === '') {
+            return null;
+        }
 
         // Kalau berupa angka polos saja (transaksi lama, tidak diformat), kembalikan langsung
         if (ctype_digit($formatted)) {
             return strlen($formatted) <= 9 ? (int) $formatted : null;
         }
 
-        $maksDigit = strlen((string) $siklus);
+        // Lebar suffix dipisah dari ukuran blok: blok 10000 -> 4 digit (0..9999).
+        $maksDigit = strlen((string) ($siklus - 1));
 
         if (!preg_match('/^([A-Z]{1,3})(\d{1,' . $maksDigit . '})$/', strtoupper($formatted), $m)) {
             return null;
         }
 
         [$full, $hurufStr, $angkaStr] = $m;
-        $nomorDalamSiklus = (int) $angkaStr;
+        $suffix = (int) $angkaStr;
 
-        if ($nomorDalamSiklus < 1 || $nomorDalamSiklus > $siklus) {
+        if ($suffix < 0 || $suffix > $siklus - 1) {
             return null;
         }
 
-        // Konversi huruf (basis 26) kembali ke index siklus (0-based)
+        // Konversi huruf (basis 26) kembali ke index blok (0-based)
         $indexSiklus = 0;
         foreach (str_split($hurufStr) as $char) {
             $indexSiklus = $indexSiklus * 26 + (ord($char) - 64); // A=1, B=2, ...
         }
         $indexSiklus -= 1; // balik ke 0-based
 
-        $posisi = ($indexSiklus * $siklus) + $nomorDalamSiklus;
+        // A0000 bertabrakan dengan angka polos $ambang (100000); tolak.
+        if ($indexSiklus === 0 && $suffix === 0) {
+            return null;
+        }
 
-        return $ambang + $posisi;
+        return $ambang + ($indexSiklus * $siklus) + $suffix;
     }
 }

@@ -32,16 +32,16 @@ final class OrderHelperTest extends CIUnitTestCase
             'legacy plain 99999'    => [99999],
             'ambang itself'         => [100000],
             'first lettered'        => [100001],
-            'inside cycle'          => [100018],
-            'last of cycle A'       => [109999],
-            'first of cycle B'      => [110000],
-            'second of cycle B'     => [110001],
-            'last of cycle B'       => [119998],
-            'first of cycle C'      => [119999],
-            'last of cycle Z'       => [100000 + 9999 * 26],
-            'first of cycle AA'     => [100000 + 9999 * 26 + 1],
-            'last of cycle ZZ'      => [100000 + 9999 * (26 + 26 * 26)],
-            'first of cycle AAA'    => [100000 + 9999 * (26 + 26 * 26) + 1],
+            'inside block A'        => [100018],
+            'last of block A'       => [109999],
+            'first of block B'      => [110000], // B0000
+            'second of block B'     => [110001], // B0001
+            'last of block B'       => [119999], // B9999
+            'first of block C'      => [120000], // C0000
+            'last of block Z'       => [100000 + 10000 * 25 + 9999],  // Z9999
+            'first of block AA'     => [100000 + 10000 * 26],         // AA0000
+            'last of block ZZ'      => [100000 + 10000 * 701 + 9999], // ZZ9999
+            'first of block AAA'    => [100000 + 10000 * 702],        // AAA0000
         ];
     }
 
@@ -53,17 +53,20 @@ final class OrderHelperTest extends CIUnitTestCase
         $this->assertSame($noOrder, parse_no_order(format_no_order($noOrder)));
     }
 
-    public function testBoundaryOfCycleParsesToDifferentNumbers(): void
+    public function testBoundaryOfBlockParsesToDifferentNumbers(): void
     {
         $this->assertSame(109999, parse_no_order('A9999'));
-        $this->assertSame(110000, parse_no_order('B0001'));
+        $this->assertSame(110000, parse_no_order('B0000'));
+        $this->assertSame(110001, parse_no_order('B0001'));
+        $this->assertSame(119999, parse_no_order('B9999'));
+        $this->assertSame(120000, parse_no_order('C0000'));
     }
 
     public function testShortFormWithoutLeadingZerosIsStillAccepted(): void
     {
         $this->assertSame(100001, parse_no_order('A1'));
         $this->assertSame(parse_no_order('A0001'), parse_no_order('A1'));
-        $this->assertSame(110000, parse_no_order('B1'));
+        $this->assertSame(110001, parse_no_order('B1'));
     }
 
     public function testCaseAndSurroundingSpacesAreTolerated(): void
@@ -77,6 +80,28 @@ final class OrderHelperTest extends CIUnitTestCase
         $this->assertSame(123, parse_no_order('123'));
         $this->assertSame(123, parse_no_order('000123'));
         $this->assertSame(100000, parse_no_order('100000'));
+    }
+
+    public function testNewBlockRuleFormatAndParse(): void
+    {
+        $this->assertSame('B0106', format_no_order(110106));
+        $this->assertSame(110106, parse_no_order('B0106'));
+        $this->assertSame('B0000', format_no_order(110000));
+        $this->assertSame(110000, parse_no_order('B0000'));
+        $this->assertSame('C0000', format_no_order(120000));
+        $this->assertNull(parse_no_order('A0000'));
+    }
+
+    /**
+     * Pemetaan migrasi Tahap 1: label LAMA -> nilai BARU (blok 10000).
+     * Nilai harapan dihitung eksplisit (helper lama tidak lagi dipakai).
+     */
+    public function testMigrationMappingFromOldLabels(): void
+    {
+        $this->assertSame(110106, parse_no_order('B0106')); // 110105 (B0106) -> 110106
+        $this->assertSame(110107, parse_no_order('B0107')); // 110106 (B0107) -> 110107
+        $this->assertSame(110001, parse_no_order('B0001')); // 110000 (B0001) -> 110001
+        $this->assertSame(100106, parse_no_order('A0106')); // 100106 (A0106) -> 100106
     }
 
     /**

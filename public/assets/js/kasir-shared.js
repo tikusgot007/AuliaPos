@@ -242,14 +242,13 @@ function cekKategoriDanNoOrder() {
 
 function formatNoOrder(noOrder) {
     const ambang = 100000;
-    const siklus = 9999;
+    const blok = 10000;
     if (noOrder < 1) return String(noOrder);
     if (noOrder <= ambang) return String(noOrder);
 
-    const posisi = noOrder - ambang;
-    const indexSiklus = Math.floor((posisi - 1) / siklus);
-    const nomorDalamSiklus = ((posisi - 1) % siklus) + 1;
-    return angkaKeHuruf(indexSiklus) + String(nomorDalamSiklus).padStart(String(siklus).length, '0');
+    const indexHuruf = Math.floor((noOrder - ambang) / blok);
+    const suffix = noOrder % blok;
+    return angkaKeHuruf(indexHuruf) + String(suffix).padStart(4, '0');
 }
 
 function angkaKeHuruf(num) {
