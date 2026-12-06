@@ -426,7 +426,7 @@ class Cetak extends BaseController
 
         if (!empty($transaksi['no_order'])) {
             $printer->text(
-                $this->lineThermal('Order', (string) $transaksi['no_order']) . "\n"
+                $this->lineThermal('Order', format_no_order((int) $transaksi['no_order'])) . "\n"
             );
         }
 
@@ -575,7 +575,7 @@ class Cetak extends BaseController
         if (!empty($transaksi['no_order'])) {
             $printer->text(
                 "Order   : " .
-                    $transaksi['no_order'] .
+                    format_no_order((int) $transaksi['no_order']) .
                     "\n"
             );
         }

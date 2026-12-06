@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 2026-12-06 — Cetak thermal: format nomor order (`format_no_order`)
+
+- **Perbaikan tampilan**: jalur cetak thermal ESC/POS server-side (`Cetak::cetakTicketThermal()` dan `Cetak::cetakHeaderThermal()`) kini memformat `no_order` melalui `format_no_order()` sehingga struk dan ticket mencetak label blok 10.000 (mis. `110106` tercetak `B0106`), sama dengan tampilan web dan nota HTML/PDF.
+- **File diubah**: `app/Controllers/Cetak.php` (2 baris).
+- **Verifikasi**: simulasi lokal via `MemoryPrintConnector` lulus untuk `110106 -> B0106`, `110000 -> B0000`, dan `120000 -> C0000`; `OrderHelperTest` (32 test, 49 assertion) lulus. Uji cetak fisik pada printer thermal belum dilakukan.
+- **Tidak berubah**: nilai `no_order` tersimpan di database, aturan format nomor order, dan view HTML/PDF (`nota.php`, `ticket.php`).
+
 ## 2026-12-06 — Nomor order: blok 9999 menjadi 10000 (B0106 = 110106)
 
 - **Perubahan aturan**: pemetaan tampilan nomor order berubah dari blok 9999 ke blok 10000. `format_no_order`/`parse_no_order` (dan salinan JS di kasir + layout) kini memakai huruf = blok 10.000 dan suffix 4 digit. `B0106 = 110106` (sebelumnya 110105), `B0000` valid, `A0000` tetap ditolak (bertabrakan dengan angka polos 100000). Angka polos <= 100000 tetap tampil apa adanya; `A0001 = 100001` tidak berubah.
