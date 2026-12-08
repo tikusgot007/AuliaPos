@@ -260,6 +260,7 @@ function renderDaftarConversation() {
     renderBadgePerluDibalas();
 
     const panel = document.getElementById('inboxListPanel');
+    const scrollSebelum = panel ? panel.scrollTop : 0;
     const daftarTampil = daftarConversation.filter(function(c) {
         return c.queue_status === filterAktif;
     });
@@ -321,6 +322,7 @@ function renderDaftarConversation() {
             '</div>' +
             '</a>';
     }).join('');
+    panel.scrollTop = Math.min(scrollSebelum, Math.max(0, panel.scrollHeight - panel.clientHeight));
 }
 
 // API mengirim 50 conversation per halaman (spec M3 4.4 CL-010),
@@ -330,6 +332,8 @@ function renderDaftarConversation() {
 // Dedupe per id: conversation bisa bergeser halaman kalau ada pesan
 // masuk di tengah putaran.
 const CONVERSATIONS_PER_PAGE = 50;
+const PARALLEL_PAGE_BATCH = 5;
+const JEDA_REKONSILIASI_PENUH_MS = 180000;
 
 // Active search keyword (TASK-017), already trimmed; '' = no search.
 // Every list load, including the 6-second polling, sends it as `q`,
@@ -353,28 +357,76 @@ let putaranDaftarBerjalan = false;
 // berjalan -- tick 6 detik berikutnya lalu memulai putaran ketiga.
 let putaranDaftarTerakhir = 0;
 
+// Timestamp server terakhir yang berhasil disinkronkan (Opsi A changed-since).
+// Diisi dari INBOX_PAGE_CONFIG.serverTime atau `server_time` respons API
+// agar tidak terpengaruh selisih jam browser (clock skew).
+let waktuSyncDaftarServer = (typeof INBOX_PAGE_CONFIG !== 'undefined' && INBOX_PAGE_CONFIG && INBOX_PAGE_CONFIG.serverTime) || null;
+let waktuPutaranPenuhTerakhir = Date.now();
+let syncSejakBerjalan = false;
+let syncSejakTertunda = false;
+
 function ambilSemuaConversation(kataKunci) {
     const hasil = [];
     const sudahAda = new Set();
     const paramQ = kataKunci ? '&q=' + encodeURIComponent(kataKunci) : '';
 
-    function ambilHalaman(page) {
+    function fetchHalaman(page) {
         return fetch(INBOX_URL.conversations + '?page=' + page + paramQ)
             .then(function(res) {
+                if (typeof res.ok === 'boolean' && !res.ok) {
+                    throw new Error('HTTP ' + res.status);
+                }
                 return res.json();
             })
             .then(function(json) {
                 if (json.status !== 'success') throw new Error(json.message || 'Gagal memuat conversation.');
-                json.conversations.forEach(function(c) {
-                    if (sudahAda.has(String(c.id))) return;
-                    sudahAda.add(String(c.id));
-                    hasil.push(c);
-                });
-                return json.conversations.length < CONVERSATIONS_PER_PAGE ? hasil : ambilHalaman(page + 1);
+                return json;
             });
     }
 
-    return ambilHalaman(1);
+    function tambahBaris(list) {
+        list.forEach(function(c) {
+            if (sudahAda.has(String(c.id))) return;
+            sudahAda.add(String(c.id));
+            hasil.push(c);
+        });
+    }
+
+    return fetchHalaman(1).then(function(json1) {
+        const serverTimePage1 = (typeof json1.server_time === 'string' && json1.server_time !== '') ? json1.server_time : null;
+        tambahBaris(json1.conversations);
+
+        if (json1.conversations.length < CONVERSATIONS_PER_PAGE) {
+            Object.defineProperty(hasil, '_serverTime', { value: serverTimePage1, enumerable: false });
+            return hasil;
+        }
+
+        function ambilBatch(startPage) {
+            const nomorHalaman = [];
+            for (let i = 0; i < PARALLEL_PAGE_BATCH; i++) {
+                nomorHalaman.push(startPage + i);
+            }
+
+            return Promise.all(nomorHalaman.map(fetchHalaman)).then(function(batchJson) {
+                let selesai = false;
+                for (let i = 0; i < batchJson.length; i++) {
+                    const daftar = batchJson[i].conversations;
+                    tambahBaris(daftar);
+                    if (daftar.length < CONVERSATIONS_PER_PAGE) {
+                        selesai = true;
+                        break;
+                    }
+                }
+                if (selesai) {
+                    Object.defineProperty(hasil, '_serverTime', { value: serverTimePage1, enumerable: false });
+                    return hasil;
+                }
+                return ambilBatch(startPage + PARALLEL_PAGE_BATCH);
+            });
+        }
+
+        return ambilBatch(2);
+    });
 }
 
 // saatGagal (optional) is only passed by a search; normal polling
@@ -414,6 +466,12 @@ function muatUlangDaftarConversation(saatGagal) {
             if (kataKunci !== kataKunciAktif) return;
 
             daftarConversation = semua;
+            if (kataKunci === '') {
+                waktuPutaranPenuhTerakhir = Date.now();
+                if (semua && typeof semua._serverTime === 'string' && semua._serverTime !== '') {
+                    waktuSyncDaftarServer = semua._serverTime;
+                }
+            }
             renderDaftarConversation();
             renderThreadHeader();
         })
@@ -437,7 +495,102 @@ function muatUlangDaftarConversation(saatGagal) {
             if (giliran === putaranDaftarTerakhir) {
                 putaranDaftarBerjalan = false;
                 jalankanDaftarCepatTertunda();
+                jalankanSyncSejakTertunda();
             }
+        });
+}
+
+function gabungPerubahanDaftar(lama, berubah, deletedIds) {
+    const deletedSet = new Set((deletedIds || []).map(function(id) { return String(id); }));
+    const peta = new Map();
+
+    (lama || []).forEach(function(c) {
+        const key = String(c.id);
+        if (!deletedSet.has(key)) peta.set(key, c);
+    });
+
+    (berubah || []).forEach(function(c) {
+        const key = String(c.id);
+        if (deletedSet.has(key)) return;
+        const sebelumnya = peta.get(key);
+        peta.set(key, sebelumnya ? Object.assign({}, sebelumnya, c) : c);
+    });
+
+    return Array.from(peta.values()).sort(function(a, b) {
+        const ta = a.last_message_at || '';
+        const tb = b.last_message_at || '';
+        if (ta !== tb) {
+            if (ta === '') return 1;
+            if (tb === '') return -1;
+            return tb < ta ? -1 : 1;
+        }
+        return Number(b.id) - Number(a.id);
+    });
+}
+
+function jalankanSyncSejakTertunda() {
+    if (!syncSejakTertunda) return;
+    syncSejakTertunda = false;
+    muatUlangDaftarSejak();
+}
+
+function muatUlangDaftarSejak() {
+    if (kataKunciAktif !== '' || !waktuSyncDaftarServer) {
+        muatUlangDaftarConversation();
+        return;
+    }
+
+    if (putaranDaftarBerjalan || syncSejakBerjalan) {
+        syncSejakTertunda = true;
+        return;
+    }
+
+    const giliran = putaranDaftarTerakhir;
+    syncSejakBerjalan = true;
+
+    fetch(INBOX_URL.conversations + '?since=' + encodeURIComponent(waktuSyncDaftarServer))
+        .then(function(res) {
+            if (typeof res.status === 'number' && res.status === 400) {
+                const err = new Error('SINCE_INVALID');
+                err.invalidSince = true;
+                throw err;
+            }
+            if (typeof res.ok === 'boolean' && !res.ok) {
+                throw new Error('HTTP ' + res.status);
+            }
+            return res.json();
+        })
+        .then(function(json) {
+            if (json.status !== 'success') throw new Error(json.message || 'Gagal sinkronisasi daftar.');
+            if (giliran !== putaranDaftarTerakhir || kataKunciAktif !== '') return;
+
+            const deletedIds = Array.isArray(json.deleted_ids) ? json.deleted_ids : [];
+            daftarConversation = gabungPerubahanDaftar(daftarConversation, json.conversations || [], deletedIds);
+            if (typeof json.server_time === 'string' && json.server_time !== '') {
+                waktuSyncDaftarServer = json.server_time;
+            }
+
+            if (typeof conversationAktif !== 'undefined' && conversationAktif !== null) {
+                const aktifTerhapus = deletedIds.some(function(id) {
+                    return String(id) === String(conversationAktif);
+                });
+                if (aktifTerhapus && typeof kosongkanThreadPanel === 'function') {
+                    kosongkanThreadPanel();
+                }
+            }
+
+            renderDaftarConversation();
+            renderThreadHeader();
+        })
+        .catch(function(err) {
+            if (err && err.invalidSince) {
+                waktuSyncDaftarServer = null;
+                muatUlangDaftarConversation();
+            }
+        })
+        .finally(function() {
+            syncSejakBerjalan = false;
+            jalankanSyncSejakTertunda();
         });
 }
 
@@ -554,11 +707,15 @@ function segarkanPercakapanSetelahAksi(id) {
         });
 }
 
-// Segar dulu (cepat), lalu daftar penuh tetap jalan sebagai rekonsiliasi
-// untuk perubahan di percakapan lain / oleh kasir lain.
+// Segar dulu (cepat), lalu sinkronkan perubahan daftar sejak sync terakhir
+// (changed-since, TODO-INBOX-LIST4) agar tidak menembakkan putaran penuh.
 function segarkanSetelahAksi(id) {
     return segarkanPercakapanSetelahAksi(id).then(function() {
-        muatUlangDaftarConversation();
+        if (typeof muatUlangDaftarSejak === 'function') {
+            muatUlangDaftarSejak();
+        } else {
+            muatUlangDaftarConversation();
+        }
     });
 }
 // ---- segarkan setelah aksi (selesai) ----
@@ -649,6 +806,11 @@ function renderThreadHeader() {
     // Lifecycle: aksi kepemilikan (Ambil/Lepas) hanya relevan untuk
     // percakapan AKTIF (status='open') -- setelah Tutup, ownership
     // sudah dilepas server, jadi tidak ada yang bisa dilepas lagi.
+    const sedangAmbil = conv && aksiHeaderBerjalan.ambil !== null && String(aksiHeaderBerjalan.ambil) === String(conv.id);
+    const sedangLepas = conv && aksiHeaderBerjalan.lepas !== null && String(aksiHeaderBerjalan.lepas) === String(conv.id);
+    const sedangTutup = conv && aksiHeaderBerjalan.tutup !== null && String(aksiHeaderBerjalan.tutup) === String(conv.id);
+    const sedangTandai = conv && aksiHeaderBerjalan.tandaiDibaca !== null && String(aksiHeaderBerjalan.tandaiDibaca) === String(conv.id);
+
     if (!isGrup) {
         if (conv && conv.assigned_to) {
             // String() SENGAJA -- lihat catatan cariConversation() di atas
@@ -656,9 +818,16 @@ function renderThreadHeader() {
             // currentUserId number, "3" === 3 selalu false).
             const punyaSaya = String(conv.assigned_to) === String(currentUserId);
             infoAssign = ' <span class="badge ' + (punyaSaya ? 'bg-info' : 'bg-light text-dark border') + '">' +
-                '<i class="fas fa-user"></i> Dipegang: ' + escapeHtmlInbox(conv.assigned_to_name || ('User #' + conv.assigned_to)) + '</span>';
+                '<i class="fas fa-user"></i> Dipegang: ' + escapeHtmlInbox(conv.assigned_to_name || ('User #' + conv.assigned_to)) +
+                (sedangAmbil ? ' <span class="spinner-border spinner-border-sm"></span>' : '') + '</span>';
 
-            if (punyaSaya || currentUserRole === 'admin') {
+            if (sedangAmbil) {
+                tombolAssign = '<button type="button" class="btn btn-sm btn-outline-primary me-1" disabled>' +
+                    '<span class="spinner-border spinner-border-sm"></span> Menyimpan...</button>';
+            } else if (sedangLepas) {
+                tombolAssign = '<button type="button" class="btn btn-sm btn-outline-secondary me-1" disabled>' +
+                    '<span class="spinner-border spinner-border-sm"></span> Melepas...</button>';
+            } else if (punyaSaya || currentUserRole === 'admin') {
                 tombolAssign = '<button type="button" class="btn btn-sm btn-outline-secondary me-1" title="Lepas percakapan" onclick="lepasPercakapan()">' +
                     '<i class="fas fa-user-slash"></i> Lepas</button>';
             } else if (conv.bisa_diambil) {
@@ -666,8 +835,12 @@ function renderThreadHeader() {
                     '<i class="fas fa-user-check"></i> Ambil Alih</button>';
             }
         } else {
-            infoAssign = ' <span class="badge bg-light text-muted border">Belum diambil</span>';
-            if (conv && conv.bisa_diambil) {
+            infoAssign = ' <span class="badge bg-light text-muted border">Belum diambil' +
+                (sedangLepas ? ' <span class="spinner-border spinner-border-sm"></span>' : '') + '</span>';
+            if (sedangLepas) {
+                tombolAssign = '<button type="button" class="btn btn-sm btn-outline-secondary me-1" disabled>' +
+                    '<span class="spinner-border spinner-border-sm"></span> Melepas...</button>';
+            } else if (conv && conv.bisa_diambil) {
                 tombolAssign = '<button type="button" class="btn btn-sm btn-outline-primary me-1" title="Ambil percakapan" onclick="ambilPercakapan()">' +
                     '<i class="fas fa-user-plus"></i> Ambil</button>';
             }
@@ -697,19 +870,25 @@ function renderThreadHeader() {
     const badgeStatus = (conv && !isGrup) ?
         ' <span class="badge ' + (conv.status === 'closed' ? 'bg-secondary' : 'bg-success') + '">' + conv.status.toUpperCase() + '</span>' :
         '';
-    const tombolTutup = (conv && conv.bisa_ditutup) ?
+    const tombolTutup = sedangTutup ?
+        '<button type="button" class="btn btn-sm btn-outline-danger me-1" disabled>' +
+        '<span class="spinner-border spinner-border-sm"></span> Menutup...</button>' :
+        ((conv && conv.bisa_ditutup) ?
         '<button type="button" class="btn btn-sm btn-outline-danger me-1" title="Tutup percakapan" onclick="tutupPercakapan()">' +
         '<i class="fas fa-times-circle"></i> Tutup</button>' :
-        '';
+        '');
 
     // Response state (Langkah 9): "Tandai Dibaca" (perlu_dibalas ->
     // menunggu_customer) dan "Follow-up" (snooze sementara) -- keduanya
     // dipanggil lewat endpoint Langkah 5 & 6. CON-005 -- tombol
     // Tandai Dibaca tidak dirender sama sekali untuk grup.
-    const tombolTandaiDibaca = (!isGrup && conv && conv.response_state === 'perlu_dibalas') ?
+    const tombolTandaiDibaca = sedangTandai ?
+        '<button type="button" class="btn btn-sm btn-outline-success me-1" disabled>' +
+        '<span class="spinner-border spinner-border-sm"></span> Menandai...</button>' :
+        ((!isGrup && conv && conv.response_state === 'perlu_dibalas') ?
         '<button type="button" class="btn btn-sm btn-outline-success me-1" title="Tandai sudah dibaca" onclick="tandaiDibacaAktif()">' +
         '<i class="fas fa-check"></i> Tandai Dibaca</button>' :
-        '';
+        '');
     // M3 Fase 2a (TB-01/TASK-004): tombol Handoff hanya untuk
     // percakapan eligible + inisiator yang diizinkan server
     // (assignee saat ini, atau kasir aktif pada belum_diambil) --
@@ -1180,26 +1359,131 @@ function menitSampaiBesokPagi() {
     return Math.round((besokPagi.getTime() - now.getTime()) / 60000);
 }
 
-function tandaiDibacaAktif() {
-    if (!conversationAktif) return;
+let aksiHeaderBerjalan = { ambil: null, lepas: null, tutup: null, tandaiDibaca: null };
 
-    fetch(INBOX_URL.percakapan + conversationAktif + '/tandai-dibaca', {
+function namaUserSaatIni() {
+    const label = (typeof namaKasirById !== 'undefined' && namaKasirById) ? namaKasirById[String(currentUserId)] : null;
+    return label ? String(label) : ('User #' + currentUserId);
+}
+
+function buatSnapshotConversation(id) {
+    const conv = cariConversation(id);
+    const salinan = (salinanConversationAktif && String(salinanConversationAktif.id) === String(id))
+        ? Object.assign({}, salinanConversationAktif)
+        : null;
+    return {
+        conv: conv ? Object.assign({}, conv) : null,
+        salinan: salinan
+    };
+}
+
+function terapkanOptimisticConversation(id, patch) {
+    if (!patch) return;
+    const idx = daftarConversation.findIndex(function(c) {
+        return String(c.id) === String(id);
+    });
+    if (idx !== -1) {
+        daftarConversation[idx] = Object.assign({}, daftarConversation[idx], patch);
+    }
+    if (salinanConversationAktif && String(salinanConversationAktif.id) === String(id)) {
+        salinanConversationAktif = Object.assign({}, salinanConversationAktif, patch);
+    }
+    renderDaftarConversation();
+    renderThreadHeader();
+}
+
+function pulihkanSnapshotConversation(id, snap) {
+    if (!snap) return;
+    const idx = daftarConversation.findIndex(function(c) {
+        return String(c.id) === String(id);
+    });
+    if (idx !== -1 && snap.conv) {
+        daftarConversation[idx] = snap.conv;
+    }
+    if (String(conversationAktif) === String(id)) {
+        salinanConversationAktif = snap.salinan || snap.conv || null;
+    }
+    renderDaftarConversation();
+    renderThreadHeader();
+}
+
+function setComposerLocked(locked) {
+    ['teksBalasan', 'btnKirimBalasan', 'btnLampirkanMedia', 'btnTemplateBalasan', 'btnEmojiBalasan'].forEach(function(id) {
+        const el = document.getElementById(id);
+        if (el) el.disabled = locked;
+    });
+}
+
+function jalankanAksiHeader(opsi) {
+    const targetId = conversationAktif;
+    if (!targetId || aksiHeaderBerjalan[opsi.kunci] !== null) return;
+
+    const conv = conversationAktifSaatIni();
+    const snap = buatSnapshotConversation(targetId);
+    const patch = typeof opsi.optimisticPatch === 'function' ? opsi.optimisticPatch(conv) : null;
+
+    aksiHeaderBerjalan[opsi.kunci] = targetId;
+    if (opsi.lockComposer) setComposerLocked(true);
+    terapkanOptimisticConversation(targetId, patch);
+
+    return fetch(opsi.url(targetId), {
             method: 'POST'
         })
         .then(function(res) {
             return res.json();
         })
         .then(function(json) {
+            aksiHeaderBerjalan[opsi.kunci] = null;
             if (json.status === 'success') {
-                segarkanSetelahAksi(conversationAktif);
-                panggilWhatsappDibaca(conversationAktif);
+                if (opsi.lockComposer && String(conversationAktif) === String(targetId)) {
+                    setComposerLocked(false);
+                }
+                opsi.saatSukses(targetId, json);
             } else {
-                showToast(json.message || 'Gagal menandai dibaca.', 'danger');
+                pulihkanSnapshotConversation(targetId, snap);
+                if (opsi.lockComposer && String(conversationAktif) === String(targetId)) {
+                    setComposerLocked(false);
+                }
+                showToast(json.message || opsi.gagalDefault, 'danger');
+                if (typeof segarkanPercakapanSetelahAksi === 'function') {
+                    segarkanPercakapanSetelahAksi(targetId);
+                }
             }
         })
         .catch(function(err) {
+            aksiHeaderBerjalan[opsi.kunci] = null;
+            pulihkanSnapshotConversation(targetId, snap);
+            if (opsi.lockComposer && String(conversationAktif) === String(targetId)) {
+                setComposerLocked(false);
+            }
             showToast('Gagal menghubungi server: ' + err.message, 'danger');
+        })
+        .finally(function() {
+            if (aksiHeaderBerjalan[opsi.kunci] === targetId) {
+                aksiHeaderBerjalan[opsi.kunci] = null;
+                renderThreadHeader();
+            }
+            if (typeof opsi.selesai === 'function') opsi.selesai();
         });
+}
+
+function tandaiDibacaAktif() {
+    jalankanAksiHeader({
+        kunci: 'tandaiDibaca',
+        url: function(id) { return INBOX_URL.percakapan + id + '/tandai-dibaca'; },
+        optimisticPatch: function(conv) {
+            const isGrup = conv && conv.jid_type === 'group';
+            return {
+                response_state: 'menunggu_customer',
+                queue_status: isGrup ? 'grup' : 'menunggu'
+            };
+        },
+        gagalDefault: 'Gagal menandai dibaca.',
+        saatSukses: function(id) {
+            segarkanSetelahAksi(id);
+            panggilWhatsappDibaca(id);
+        }
+    });
 }
 
 /* Kirim permintaan WA read receipt (blue tick) ke server -- Arah 1.
@@ -1220,20 +1504,55 @@ function panggilWhatsappDibaca(id) {
 // bytes because catatanInternal() checks strlen(), not characters.
 const SNOOZE_ALASAN_MAKS_BYTE = 4096;
 let menitSnoozeDipilih = 0;
+let snoozeSedangKirim = false;
+let snoozeKonteks = { conversationId: null, menit: 0, alasan: '', snoozeSudahSukses: false };
+
+function setAlertSnooze(pesan, tipe, opsi) {
+    const box = document.getElementById('snoozeAlert');
+    const msg = document.getElementById('snoozeAlertMessage');
+    const btnCobaLagi = document.getElementById('btnCobaLagiSnooze');
+    const btnCobaAlasan = document.getElementById('btnCobaSimpanAlasanSnooze');
+    if (!box || !msg) return;
+
+    if (!pesan) {
+        box.classList.add('d-none');
+        if (btnCobaLagi) btnCobaLagi.classList.add('d-none');
+        if (btnCobaAlasan) btnCobaAlasan.classList.add('d-none');
+        return;
+    }
+
+    box.className = 'alert alert-' + (tipe || 'danger') + ' small';
+    msg.textContent = pesan;
+    if (btnCobaLagi) btnCobaLagi.classList.toggle('d-none', !(opsi && opsi.cobaLagi));
+    if (btnCobaAlasan) btnCobaAlasan.classList.toggle('d-none', !(opsi && opsi.cobaAlasan));
+}
+
+function setBtnKirimSnoozeLoading(loading) {
+    const btn = document.getElementById('btnKirimSnooze');
+    if (!btn) return;
+    btn.disabled = loading;
+    btn.innerHTML = loading
+        ? '<span class="spinner-border spinner-border-sm"></span> Menyimpan...'
+        : '<i class="fas fa-clock"></i> Simpan';
+}
 
 function bukaModalSnooze(menit, labelDurasi) {
     if (!conversationAktif) return false;
 
     menitSnoozeDipilih = menit;
+    snoozeSedangKirim = false;
+    snoozeKonteks = { conversationId: conversationAktif, menit: menit, alasan: '', snoozeSudahSukses: false };
     document.getElementById('snoozeLabelDurasi').textContent = labelDurasi;
     document.getElementById('snoozeAlasan').value = '';
-    document.getElementById('btnKirimSnooze').disabled = false;
+    setAlertSnooze(null);
+    setBtnKirimSnoozeLoading(false);
     bootstrap.Modal.getOrCreateInstance(document.getElementById('modalSnooze')).show();
     return false;
 }
 
 function kirimSnoozeDariModal(e) {
     e.preventDefault();
+    if (!conversationAktif || snoozeSedangKirim) return false;
 
     const alasan = document.getElementById('snoozeAlasan').value.trim();
     // Reject BEFORE snoozing: an over-limit reason must not leave a
@@ -1243,15 +1562,112 @@ function kirimSnoozeDariModal(e) {
         return false;
     }
 
-    document.getElementById('btnKirimSnooze').disabled = true;
-    snoozePercakapanAktif(menitSnoozeDipilih, alasan);
-    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalSnooze')).hide();
+    snoozeKonteks = {
+        conversationId: conversationAktif,
+        menit: menitSnoozeDipilih,
+        alasan: alasan,
+        snoozeSudahSukses: false
+    };
+    eksekusiSnoozeModal();
     return false;
 }
 
+function eksekusiSnoozeModal() {
+    if (snoozeSedangKirim || !snoozeKonteks.conversationId) return;
+
+    const { conversationId, menit, alasan } = snoozeKonteks;
+    snoozeSedangKirim = true;
+    setBtnKirimSnoozeLoading(true);
+    setAlertSnooze(null);
+
+    if (snoozeKonteks.snoozeSudahSukses) {
+        kirimCatatanInternal(conversationId, alasan)
+            .then(function() {
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('modalSnooze')).hide();
+                showToast('Alasan follow-up berhasil disimpan sebagai Internal Note.', 'success');
+                if (String(conversationAktif) === String(conversationId)) muatUlangPesan(false);
+            })
+            .catch(function() {
+                setAlertSnooze('Snooze sudah aktif, tapi alasan masih gagal disimpan.', 'warning', { cobaAlasan: true });
+                showToast('Snooze berhasil, tapi alasan gagal disimpan.', 'warning');
+            })
+            .finally(function() {
+                snoozeSedangKirim = false;
+                setBtnKirimSnoozeLoading(false);
+            });
+        return;
+    }
+
+    fetch(INBOX_URL.percakapan + conversationId + '/snooze', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                menit: menit
+            })
+        })
+        .then(function(res) {
+            return res.json();
+        })
+        .then(function(json) {
+            if (json.status !== 'success') {
+                const pesan = json.message || 'Gagal follow-up.';
+                setAlertSnooze(pesan, 'danger', { cobaLagi: true });
+                showToast(pesan, 'danger');
+                return;
+            }
+
+            snoozeKonteks.snoozeSudahSukses = true;
+            segarkanSetelahAksi(conversationId);
+
+            if (!(menit > 0 && alasan)) {
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('modalSnooze')).hide();
+                showToast(menit > 0 ? 'Percakapan di-follow-up.' : 'Follow-up dibatalkan.', 'success');
+                return;
+            }
+
+            return kirimCatatanInternal(conversationId, alasan)
+                .then(function() {
+                    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalSnooze')).hide();
+                    showToast('Percakapan di-follow-up. Alasan disimpan sebagai Internal Note.', 'success');
+                    if (String(conversationAktif) === String(conversationId)) muatUlangPesan(false);
+                })
+                .catch(function() {
+                    setAlertSnooze('Snooze berhasil, tapi alasan gagal disimpan.', 'warning', { cobaAlasan: true });
+                    showToast('Snooze berhasil, tapi alasan gagal disimpan.', 'warning');
+                });
+        })
+        .catch(function(err) {
+            setAlertSnooze('Gagal menghubungi server: ' + err.message, 'danger', { cobaLagi: true });
+            showToast('Gagal menghubungi server: ' + err.message, 'danger');
+        })
+        .finally(function() {
+            snoozeSedangKirim = false;
+            setBtnKirimSnoozeLoading(false);
+        });
+}
+
+function cobaLagiSnooze() {
+    if (snoozeSedangKirim) return;
+    snoozeKonteks.alasan = document.getElementById('snoozeAlasan').value.trim();
+    eksekusiSnoozeModal();
+}
+
+function cobaSimpanAlasanSnooze() {
+    if (snoozeSedangKirim) return;
+    snoozeKonteks.alasan = document.getElementById('snoozeAlasan').value.trim();
+    if (!snoozeKonteks.alasan) {
+        setAlertSnooze('Alasan kosong -- tidak ada catatan untuk disimpan.', 'warning');
+        return;
+    }
+    snoozeKonteks.snoozeSudahSukses = true;
+    eksekusiSnoozeModal();
+}
+
 // Reason is stored as one Internal Note AFTER the snooze succeeds
-// (REQ-011, no snooze_reason column). If only the note fails, the
-// snooze still counts as done -- warn the staff, no retry, no rollback.
+// (REQ-011, no snooze_reason column). Direct call (e.g. "Batal" snooze
+// from dropdown without modal).
 function snoozePercakapanAktif(menit, alasan) {
     if (!conversationAktif) return false;
 
@@ -1399,74 +1815,83 @@ function simpanCatatanInternal(e) {
 }
 
 function tutupPercakapan() {
-    if (!conversationAktif) return;
-
-    fetch(INBOX_URL.percakapan + conversationAktif + '/tutup', {
-            method: 'POST'
-        })
-        .then(function(res) {
-            return res.json();
-        })
-        .then(function(json) {
-            if (json.status === 'success') {
-                showToast('Percakapan ditutup.', 'success');
+    jalankanAksiHeader({
+        kunci: 'tutup',
+        lockComposer: true,
+        url: function(id) { return INBOX_URL.percakapan + id + '/tutup'; },
+        optimisticPatch: function(conv) {
+            const isGrup = conv && conv.jid_type === 'group';
+            return {
+                status: 'closed',
+                assigned_to: null,
+                assigned_to_name: null,
+                response_state: 'selesai',
+                queue_status: isGrup ? 'grup' : 'selesai',
+                bisa_ditutup: false
+            };
+        },
+        gagalDefault: 'Gagal menutup percakapan.',
+        saatSukses: function(id, json) {
+            showToast('Percakapan ditutup.', 'success');
+            if (json.conversation) {
                 const idx = daftarConversation.findIndex(function(c) {
-                    return String(c.id) === String(conversationAktif);
+                    return String(c.id) === String(id);
                 });
                 if (idx !== -1) daftarConversation[idx] = json.conversation;
-                renderDaftarConversation();
-                renderThreadHeader();
-            } else {
-                showToast(json.message || 'Gagal menutup percakapan.', 'danger');
+                if (salinanConversationAktif && String(salinanConversationAktif.id) === String(id)) {
+                    salinanConversationAktif = json.conversation;
+                }
             }
-        })
-        .catch(function(err) {
-            showToast('Gagal menghubungi server: ' + err.message, 'danger');
-        });
+            renderDaftarConversation();
+            renderThreadHeader();
+        }
+    });
 }
 
 function ambilPercakapan() {
-    if (!conversationAktif) return;
-
-    fetch(INBOX_URL.percakapan + conversationAktif + '/ambil', {
-            method: 'POST'
-        })
-        .then(function(res) {
-            return res.json();
-        })
-        .then(function(json) {
-            if (json.status === 'success') {
-                showToast('Percakapan berhasil diambil.', 'success');
-                segarkanSetelahAksi(conversationAktif);
-            } else {
-                showToast(json.message || 'Gagal mengambil percakapan.', 'danger');
+    jalankanAksiHeader({
+        kunci: 'ambil',
+        url: function(id) { return INBOX_URL.percakapan + id + '/ambil'; },
+        optimisticPatch: function(conv) {
+            const patch = {
+                assigned_to: currentUserId,
+                assigned_to_name: namaUserSaatIni()
+            };
+            if (conv && conv.queue_status === 'belum_diambil') {
+                patch.queue_status = 'open';
             }
-        })
-        .catch(function(err) {
-            showToast('Gagal menghubungi server: ' + err.message, 'danger');
-        });
+            return patch;
+        },
+        gagalDefault: 'Gagal mengambil percakapan.',
+        saatSukses: function(id) {
+            showToast('Percakapan berhasil diambil.', 'success');
+            tutupNudgeAmbil();
+            segarkanSetelahAksi(id);
+        }
+    });
 }
 
 function lepasPercakapan() {
-    if (!conversationAktif) return;
-
-    fetch(INBOX_URL.percakapan + conversationAktif + '/lepas', {
-            method: 'POST'
-        })
-        .then(function(res) {
-            return res.json();
-        })
-        .then(function(json) {
-            if (json.status === 'success') {
-                showToast('Percakapan dilepas.', 'success');
-                segarkanSetelahAksi(conversationAktif);
-            } else {
-                showToast(json.message || 'Gagal melepas percakapan.', 'danger');
+    jalankanAksiHeader({
+        kunci: 'lepas',
+        url: function(id) { return INBOX_URL.percakapan + id + '/lepas'; },
+        optimisticPatch: function(conv) {
+            const patch = {
+                assigned_to: null,
+                assigned_to_name: null,
+                bisa_diambil: true
+            };
+            if (conv && conv.jid_type !== 'group' && conv.response_state === 'perlu_dibalas') {
+                patch.queue_status = 'belum_diambil';
             }
-        })
-        .catch(function(err) {
-            showToast('Gagal menghubungi server: ' + err.message, 'danger');
-        });
+            return patch;
+        },
+        gagalDefault: 'Gagal melepas percakapan.',
+        saatSukses: function(id) {
+            showToast('Percakapan dilepas.', 'success');
+            segarkanSetelahAksi(id);
+        }
+    });
 }
 
 // ================================================================
@@ -1514,19 +1939,38 @@ function nudgeAmbilLihatSaja() {
     tutupNudgeAmbil();
 }
 
-function nudgeAmbilSekarang() {
-    if (!conversationAktif) return;
+function setNudgeAmbilButtonsDisabled(disabled) {
+    const banner = document.getElementById('nudgeAmbilBanner');
+    if (!banner) return;
+    banner.querySelectorAll('button').forEach(function(b) { b.disabled = disabled; });
+}
 
-    panggilAmbilPercakapan(conversationAktif).then(function(json) {
-        if (json.status === 'success') {
+function nudgeAmbilSekarang() {
+    if (!conversationAktif || aksiHeaderBerjalan.ambil !== null) return;
+
+    setNudgeAmbilButtonsDisabled(true);
+    jalankanAksiHeader({
+        kunci: 'ambil',
+        url: function(id) { return INBOX_URL.percakapan + id + '/ambil'; },
+        optimisticPatch: function(conv) {
+            const patch = {
+                assigned_to: currentUserId,
+                assigned_to_name: namaUserSaatIni()
+            };
+            if (conv && conv.queue_status === 'belum_diambil') {
+                patch.queue_status = 'open';
+            }
+            return patch;
+        },
+        gagalDefault: 'Gagal mengambil percakapan.',
+        saatSukses: function(id) {
             showToast('Percakapan berhasil diambil.', 'success');
             tutupNudgeAmbil();
-            segarkanSetelahAksi(conversationAktif);
-        } else {
-            showToast(json.message || 'Gagal mengambil percakapan.', 'danger');
+            segarkanSetelahAksi(id);
+        },
+        selesai: function() {
+            setNudgeAmbilButtonsDisabled(false);
         }
-    }).catch(function(err) {
-        showToast('Gagal menghubungi server: ' + err.message, 'danger');
     });
 }
 
@@ -2675,7 +3119,7 @@ function tampilkanStatusKirimBalasan(pesan, tipe) {
     const el = document.getElementById('statusKirimBalasan');
     if (!el) return;
 
-    const kelas = tipe === 'warning' ? 'text-warning' : 'text-danger';
+    const kelas = tipe === 'warning' ? 'text-warning' : (tipe === 'info' ? 'text-muted' : 'text-danger');
     el.className = 'small mt-1 ' + kelas;
     el.textContent = pesan;
     el.style.display = 'block';
@@ -2718,7 +3162,9 @@ function tanganiKegagalanKirimBalasan(json, pesanDefault) {
 
     // Kegagalan biasa (NOT_CONNECTED/DEAD_LETTERED/HTTP lain):
     // kunci DIPERTAHANKAN supaya percobaan ulang tetap idempoten.
-    showToast(json.message || pesanDefault, 'danger');
+    const pesan = json.message || pesanDefault;
+    tampilkanStatusKirimBalasan(pesan, 'danger');
+    showToast(pesan, 'danger');
     return true;
 }
 
@@ -2760,7 +3206,8 @@ function bukaEditPesan(id) {
 
 function simpanEditPesan(e) {
     e.preventDefault();
-    if (!editPesanAktif.id) return false;
+    const btn = document.getElementById('btnSimpanEditPesan');
+    if (!editPesanAktif.id || btn.disabled) return false;
 
     const teks = document.getElementById('teksEditPesan').value.trim();
     if (!teks) {
@@ -2772,11 +3219,15 @@ function simpanEditPesan(e) {
         return false;
     }
 
-    const btn = document.getElementById('btnSimpanEditPesan');
     btn.disabled = true;
     if (!editPesanAktif.operationId) editPesanAktif.operationId = buatOperationId();
+    const targetId = editPesanAktif.id;
+    const convId = conversationAktif;
+    const snapPesan = typeof terapkanEditPesanOptimistic === 'function'
+        ? terapkanEditPesanOptimistic(targetId, teks)
+        : null;
 
-    fetch(INBOX_URL.pesan + editPesanAktif.id + '/edit', {
+    fetch(INBOX_URL.pesan + targetId + '/edit', {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: 'new_text=' + encodeURIComponent(teks) + '&operation_id=' + encodeURIComponent(editPesanAktif.operationId)
@@ -2788,8 +3239,10 @@ function simpanEditPesan(e) {
                 editPesanAktif = { id: null, operationId: null };
                 showToast('Pesan berhasil diedit.', 'success');
                 muatUlangPesan(false);
+                if (convId) segarkanSetelahAksi(convId);
                 return;
             }
+            if (typeof pulihkanPesanOptimistic === 'function') pulihkanPesanOptimistic(targetId, snapPesan);
             if (json.error_code === 'OPERATION_ID_REUSED') {
                 // Kunci lama tidak boleh dipakai lagi -> buang, retry pakai kunci baru.
                 editPesanAktif.operationId = null;
@@ -2806,6 +3259,7 @@ function simpanEditPesan(e) {
             showToast(json.message || 'Gagal mengedit pesan.', 'danger');
         })
         .catch(function(err) {
+            if (typeof pulihkanPesanOptimistic === 'function') pulihkanPesanOptimistic(targetId, snapPesan);
             // Jaringan gagal: hasil TIDAK diketahui -> jangan retry otomatis.
             tampilkanAlertPesanKeluar('editPesanAlert', 'Gagal menghubungi server: ' + err.message + ' Hasil belum pasti, cek WhatsApp Web.', 'warning');
             showToast('Hasil edit belum pasti. Cek WhatsApp Web.', 'warning');
@@ -2822,13 +3276,18 @@ function bukaKonfirmasiHapus(id) {
 }
 
 function konfirmasiHapusPesan() {
-    if (!hapusPesanAktif.id) return;
-
     const btn = document.getElementById('btnKonfirmasiHapus');
+    if (!hapusPesanAktif.id || btn.disabled) return;
+
     btn.disabled = true;
     if (!hapusPesanAktif.operationId) hapusPesanAktif.operationId = buatOperationId();
+    const targetId = hapusPesanAktif.id;
+    const convId = conversationAktif;
+    const snapPesan = typeof terapkanHapusPesanOptimistic === 'function'
+        ? terapkanHapusPesanOptimistic(targetId)
+        : null;
 
-    fetch(INBOX_URL.pesan + hapusPesanAktif.id + '/hapus', {
+    fetch(INBOX_URL.pesan + targetId + '/hapus', {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: 'operation_id=' + encodeURIComponent(hapusPesanAktif.operationId)
@@ -2840,8 +3299,10 @@ function konfirmasiHapusPesan() {
                 hapusPesanAktif = { id: null, operationId: null };
                 showToast('Pesan berhasil dihapus.', 'success');
                 muatUlangPesan(false);
+                if (convId) segarkanSetelahAksi(convId);
                 return;
             }
+            if (typeof pulihkanPesanOptimistic === 'function') pulihkanPesanOptimistic(targetId, snapPesan);
             if (json.error_code === 'OPERATION_ID_REUSED') {
                 hapusPesanAktif.operationId = null;
                 tampilkanAlertPesanKeluar('hapusPesanAlert', json.message || 'Kunci pengiriman tidak valid. Coba lagi.', 'danger');
@@ -2856,6 +3317,7 @@ function konfirmasiHapusPesan() {
             showToast(json.message || 'Gagal menghapus pesan.', 'danger');
         })
         .catch(function(err) {
+            if (typeof pulihkanPesanOptimistic === 'function') pulihkanPesanOptimistic(targetId, snapPesan);
             tampilkanAlertPesanKeluar('hapusPesanAlert', 'Gagal menghubungi server: ' + err.message + ' Hasil belum pasti, cek WhatsApp Web.', 'warning');
             showToast('Hasil hapus belum pasti. Cek WhatsApp Web.', 'warning');
         })
@@ -2893,6 +3355,7 @@ function kirimBalasan(e) {
 
     btn.disabled = true;
     textarea.disabled = true;
+    tampilkanStatusKirimBalasan('Mengirim\u2026', 'info');
 
     // Kunci idempotensi percobaan ini. Dibuat di sini kalau belum ada --
     // dan DIPERTAHANKAN kalau kirim ulang karena gagal/timeout.
@@ -2944,6 +3407,7 @@ function kirimBalasan(e) {
             }
         })
         .catch(function(err) {
+            tampilkanStatusKirimBalasan('Gagal menghubungi server: ' + err.message, 'danger');
             showToast('Gagal menghubungi server: ' + err.message, 'danger');
         })
         .finally(function() {
@@ -3053,6 +3517,7 @@ async function kirimAntrianMediaBalasan() {
         }
 
         item.status = 'sending';
+        tampilkanStatusKirimBalasan('Mengirim ' + (i + 1) + ' dari ' + antrianKirim.length + '\u2026', 'info');
         const sukses = await kirimSatuMediaBalasan(
             item,
             isTerakhir ? caption : '',
@@ -3077,6 +3542,7 @@ async function kirimAntrianMediaBalasan() {
         sembunyikanStatusKirimBalasan();
         batalkanKutipan();
     } else {
+        tampilkanStatusKirimBalasan('Sebagian file gagal terkirim \u2014 lihat tanda di lampiran.', 'danger');
         showToast('Sebagian file gagal terkirim -- lihat tanda di lampiran.', 'danger');
     }
 
@@ -3245,6 +3711,7 @@ function muatUlangStatusGateway() {
 let realtimeSocket = null;
 let realtimeReconnectTimer = null;
 let realtimeConnecting = false;
+let pernahRealtimePutus = false;
 
 // Milestone 4C: coalesce bursty realtime refreshes. Beberapa message.created
 // yang datang berdekatan cukup memicu SATU refresh daftar (dan SATU refresh
@@ -3342,6 +3809,11 @@ function bukaRealtime() {
                 realtimeConnecting = false;
                 setRealtimeStatus('connected');
                 console.info('[Inbox realtime] WebSocket connected');
+                if (pernahRealtimePutus) {
+                    pernahRealtimePutus = false;
+                    waktuSyncDaftarServer = null;
+                    muatUlangDaftarConversation();
+                }
             });
 
             socket.addEventListener('message', function(event) {
@@ -3377,6 +3849,7 @@ function bukaRealtime() {
             });
 
             socket.addEventListener('error', function() {
+                pernahRealtimePutus = true;
                 setRealtimeStatus('error');
                 console.warn('[Inbox realtime] WebSocket error');
             });
@@ -3384,6 +3857,7 @@ function bukaRealtime() {
             socket.addEventListener('close', function() {
                 if (realtimeSocket === socket) realtimeSocket = null;
                 realtimeConnecting = false;
+                pernahRealtimePutus = true;
                 setRealtimeStatus('disconnected');
                 console.warn('[Inbox realtime] WebSocket disconnected; retry 5 detik');
                 jadwalkanRealtimeReconnect();
@@ -3391,6 +3865,7 @@ function bukaRealtime() {
         })
         .catch(function(error) {
             realtimeConnecting = false;
+            pernahRealtimePutus = true;
             setRealtimeStatus('error');
             console.warn('[Inbox realtime] gagal membuka koneksi:', error.message);
             jadwalkanRealtimeReconnect();
@@ -3488,7 +3963,14 @@ setInterval(function() {
     const jeda = realtimeTerhubung() ? JEDA_DAFTAR_REALTIME_MS : JEDA_DAFTAR_CEPAT_MS;
     if (Date.now() - waktuDaftarTerakhir < jeda - TOLERANSI_TICK_MS) return;
     waktuDaftarTerakhir = Date.now();
-    muatUlangDaftarConversation();
+    const perluPutaranPenuh = !waktuSyncDaftarServer ||
+        kataKunciAktif !== '' ||
+        (Date.now() - waktuPutaranPenuhTerakhir >= JEDA_REKONSILIASI_PENUH_MS);
+    if (perluPutaranPenuh) {
+        muatUlangDaftarConversation();
+    } else {
+        muatUlangDaftarSejak();
+    }
 }, JEDA_DAFTAR_CEPAT_MS);
 setInterval(function() {
     const jeda = realtimeTerhubung() ? JEDA_PESAN_REALTIME_MS : JEDA_PESAN_CEPAT_MS;

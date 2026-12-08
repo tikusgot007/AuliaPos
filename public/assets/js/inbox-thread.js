@@ -1553,6 +1553,46 @@ function gambarUlangThread() {
     renderPesan(urutkanPesan(threadDikenal), false, { dariMuatLama: true });
 }
 
+function terapkanEditPesanOptimistic(id, newText) {
+    const key = String(id);
+    const lama = threadDikenal.get(key);
+    if (!lama) return null;
+    const snapshot = Object.assign({}, lama);
+    const diperbarui = Object.assign({}, lama, {
+        text: newText,
+        is_edited: true,
+        is_edited_text_resolved: true
+    });
+    threadDikenal.set(key, diperbarui);
+    pesanCached[id] = diperbarui;
+    gambarUlangThread();
+    return snapshot;
+}
+
+function terapkanHapusPesanOptimistic(id) {
+    const key = String(id);
+    const lama = threadDikenal.get(key);
+    if (!lama) return null;
+    const snapshot = Object.assign({}, lama);
+    const diperbarui = Object.assign({}, lama, {
+        is_revoked: true,
+        expandable: false,
+        text: null
+    });
+    threadDikenal.set(key, diperbarui);
+    pesanCached[id] = diperbarui;
+    gambarUlangThread();
+    return snapshot;
+}
+
+function pulihkanPesanOptimistic(id, snapshot) {
+    if (!snapshot) return;
+    const key = String(id);
+    threadDikenal.set(key, snapshot);
+    pesanCached[id] = snapshot;
+    gambarUlangThread();
+}
+
 function tampilkanToastThread(teks, jenis) {
     if (typeof showToast === 'function') showToast(teks, jenis);
 }
