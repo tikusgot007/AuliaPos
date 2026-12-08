@@ -175,6 +175,7 @@ class Inbox extends BaseController
      */
     public function index()
     {
+        $serverNow = (new \DateTimeImmutable('now', new \DateTimeZone('Asia/Jakarta')))->format('Y-m-d H:i:s');
         $conversationModel = new ConversationModel();
         $conversations = $this->attachResponseState($this->attachBisaDitutup($this->attachBisaDiambil($this->attachAssignedNames($conversationModel->orderBy('last_message_at', 'DESC')->findAll()))));
 
@@ -185,6 +186,7 @@ class Inbox extends BaseController
             'title'          => 'Inbox WhatsApp | AULIA',
             'content'        => 'inbox/index',
             'conversations'  => $conversations,
+            'serverTime'     => $serverNow,
             'gatewayStatus'  => $gatewayStatus,
             'currentUserId'  => (int) session()->get('id_user'),
             'currentUserRole' => (string) session()->get('role'),
@@ -236,6 +238,7 @@ class Inbox extends BaseController
         $status = trim((string) ($this->request->getGet('status') ?? ''));
         $q = trim((string) ($this->request->getGet('q') ?? ''));
         $pageParam = $this->request->getGet('page');
+        $sinceParam = $this->request->getGet('since');
 
         if ($status !== '' && !in_array($status, self::QUEUE_STATUSES, true)) {
             return $this->badRequest('Parameter status tidak valid.');
@@ -252,11 +255,116 @@ class Inbox extends BaseController
         }
         $page = $pageParam === null ? 1 : (int) $pageParam;
 
+        $sinceDt = null;
+        if ($sinceParam !== null) {
+            $sinceDt = $this->parseSinceTimestamp($sinceParam);
+            if ($sinceDt === null) {
+                return $this->badRequest('Parameter since tidak valid.');
+            }
+        }
+
+        // Capture server time BEFORE querying so any write committed during or
+        // after this request is guaranteed to be picked up by the next poll.
+        $serverNow = (new \DateTimeImmutable('now', new \DateTimeZone('Asia/Jakarta')))->format('Y-m-d H:i:s');
         $conversationModel = new ConversationModel();
+
+        if ($sinceDt !== null) {
+            // 2-second overlap window avoids missing concurrent writes within the
+            // same 1-second DATETIME precision; client deduplicates by id.
+            $sinceCut = $sinceDt->modify('-2 seconds')->format('Y-m-d H:i:s');
+
+            $conversations = $conversationModel
+                ->groupStart()
+                    ->where('updated_at >=', $sinceCut)
+                    ->orWhere('last_message_at >=', $sinceCut)
+                ->groupEnd()
+                ->orderBy('last_message_at', 'DESC')
+                ->findAll();
+
+            $deletedRows = $conversationModel->db->table('conversations')
+                ->select('id')
+                ->where('deleted_at IS NOT NULL', null, false)
+                ->groupStart()
+                    ->where('deleted_at >=', $sinceCut)
+                    ->orWhere('updated_at >=', $sinceCut)
+                ->groupEnd()
+                ->get()
+                ->getResultArray();
+            $deletedIds = array_map(static fn(array $r): int => (int) $r['id'], $deletedRows);
+
+            $conversations = $this->enrichAndFilterConversations($conversations, $status, $q, false, 1);
+
+            return $this->response->setJSON([
+                'status'        => 'success',
+                'conversations' => $conversations,
+                'deleted_ids'   => $deletedIds,
+                'server_time'   => $serverNow,
+            ]);
+        }
+
         $conversations = $conversationModel
             ->orderBy('last_message_at', 'DESC')
             ->findAll();
 
+        $conversations = $this->enrichAndFilterConversations($conversations, $status, $q, true, $page);
+
+        return $this->response->setJSON([
+            'status'        => 'success',
+            'conversations' => $conversations,
+            'server_time'   => $serverNow,
+        ]);
+    }
+
+    /**
+     * Parse `since` query parameter in Asia/Jakarta timezone. Accepts strict
+     * MySQL DATETIME (`Y-m-d H:i:s`) or ISO-8601; returns null for invalid values.
+     */
+    private function parseSinceTimestamp($raw): ?\DateTimeImmutable
+    {
+        if (!is_string($raw)) {
+            return null;
+        }
+
+        $trimmed = trim($raw);
+        if ($trimmed === '' || strlen($trimmed) > 40) {
+            return null;
+        }
+
+        $tz = new \DateTimeZone('Asia/Jakarta');
+
+        $dt = \DateTimeImmutable::createFromFormat('Y-m-d H:i:s', $trimmed, $tz);
+        $errors = \DateTimeImmutable::getLastErrors();
+        if ($dt !== false && ($errors === false || ($errors['warning_count'] === 0 && $errors['error_count'] === 0))) {
+            return $dt;
+        }
+
+        if (str_contains($trimmed, 'T')) {
+            foreach ([\DateTimeInterface::ATOM, 'Y-m-d\TH:i:s.uP', 'Y-m-d\TH:i:sP', 'Y-m-d\TH:i:s'] as $fmt) {
+                $iso = \DateTimeImmutable::createFromFormat($fmt, $trimmed, $tz);
+                $isoErrors = \DateTimeImmutable::getLastErrors();
+                if ($iso !== false && ($isoErrors === false || ($isoErrors['warning_count'] === 0 && $isoErrors['error_count'] === 0))) {
+                    return $iso->setTimezone($tz);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Attach derived status/SLA/snippet fields and apply queue status + keyword
+     * filters shared by paginated and changed-since conversation endpoints.
+     *
+     * @param array<int, array<string, mixed>> $conversations
+     * @return array<int, array<string, mixed>>
+     */
+    private function enrichAndFilterConversations(
+        array $conversations,
+        string $status,
+        string $q,
+        bool $paginate,
+        int $page
+    ): array {
         $conversations = $this->attachResponseState($this->attachBisaDitutup($this->attachBisaDiambil($this->attachAssignedNames($conversations))));
 
         $slaService = new InboxSlaService();
@@ -308,8 +416,10 @@ class Inbox extends BaseController
             ));
         }
 
-        // Halaman di luar data terakhir = [] (CL-013), bukan 404/400.
-        $conversations = array_slice($conversations, ($page - 1) * self::CONVERSATIONS_PER_PAGE, self::CONVERSATIONS_PER_PAGE);
+        if ($paginate) {
+            // Halaman di luar data terakhir = [] (CL-013), bukan 404/400.
+            $conversations = array_slice($conversations, ($page - 1) * self::CONVERSATIONS_PER_PAGE, self::CONVERSATIONS_PER_PAGE);
+        }
 
         // REQ-015: key ini SELALU ada di setiap conversation. null kalau
         // tidak ada `q`, dan null juga kalau conversation cocok lewat kolom
@@ -324,10 +434,7 @@ class Inbox extends BaseController
         }
         unset($conversation);
 
-        return $this->response->setJSON([
-            'status'        => 'success',
-            'conversations' => $conversations,
-        ]);
+        return $conversations;
     }
 
     private function badRequest(string $message)
@@ -2187,6 +2294,7 @@ class Inbox extends BaseController
         ]);
 
         $messageId = $messageModel->getInsertID();
+        $conversationModel->touchUpdatedAt($conversationId, $now);
         $message = $messageModel->find($messageId);
         $message = $this->attachSenderNames([$message])[0];
 
@@ -2851,7 +2959,11 @@ class Inbox extends BaseController
             }
         }
 
-        $builder->update(['assigned_to' => $userId]);
+        $now = (new \DateTime('now', new \DateTimeZone('Asia/Jakarta')))->format('Y-m-d H:i:s');
+        $builder->update([
+            'assigned_to' => $userId,
+            'updated_at'  => $now,
+        ]);
         $affected = $db->affectedRows();
 
         if ($affected === 0) {
@@ -4779,6 +4891,7 @@ class Inbox extends BaseController
         } else {
             $messageModel->updateEditedText($waMessageId, $newText);
         }
+        $conversationModel->touchUpdatedAt((int) $conversation['id']);
 
         log_message('info', "Inbox::{$konteks} sukses. conversation_id={$conversation['id']} message_id={$messageId}");
 

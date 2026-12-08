@@ -198,6 +198,20 @@ class ConversationModel extends Model
         return (bool) $applied;
     }
 
+    /**
+     * Touch `conversations.updated_at` in Asia/Jakarta time without requiring
+     * other columns to change (used by mutations on child rows / raw builder
+     * updates so the changed-since sync picks up the conversation).
+     */
+    public function touchUpdatedAt(int $conversationId, ?string $now = null): void
+    {
+        $now ??= (new \DateTimeImmutable('now', new \DateTimeZone('Asia/Jakarta')))->format('Y-m-d H:i:s');
+
+        $this->db->table($this->table)
+            ->where($this->primaryKey, $conversationId)
+            ->update(['updated_at' => $now]);
+    }
+
 
     /**
      * Compute the operational queue status from the existing response-state

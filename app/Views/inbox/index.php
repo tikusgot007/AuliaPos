@@ -577,6 +577,17 @@
             </div>
             <form id="formSnooze" onsubmit="return kirimSnoozeDariModal(event)">
                 <div class="modal-body">
+                    <div class="alert alert-danger small d-none" id="snoozeAlert" role="alert">
+                        <div id="snoozeAlertMessage"></div>
+                        <div class="mt-2 d-flex gap-2">
+                            <button type="button" class="btn btn-sm btn-outline-danger d-none" id="btnCobaLagiSnooze" onclick="cobaLagiSnooze()">
+                                <i class="fas fa-redo"></i> Coba lagi
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-warning d-none" id="btnCobaSimpanAlasanSnooze" onclick="cobaSimpanAlasanSnooze()">
+                                <i class="fas fa-redo"></i> Coba simpan alasan lagi
+                            </button>
+                        </div>
+                    </div>
                     <p class="mb-3">Tunda percakapan ini selama <strong id="snoozeLabelDurasi"></strong>.</p>
                     <div class="mb-3">
                         <label class="form-label">Alasan (opsional)</label>
@@ -693,6 +704,7 @@
             pesan: <?= json_encode(base_url('/inbox/pesan/')) ?>
         },
         conversations: <?= json_encode($conversations) ?>,
+        serverTime: <?= json_encode($serverTime ?? null) ?>,
         // Token CSRF untuk POST yang dilindungi filter 'csrf' per-route
         // (saat ini hanya buat-pesanan). Token berputar tiap POST terverifikasi;
         // server mengembalikan token baru di JSON dan inbox-page.js memperbaruinya.

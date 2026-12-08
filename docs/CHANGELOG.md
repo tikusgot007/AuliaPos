@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## 2026-12-08 — Inbox: sinkronisasi changed-since (`?since=`), daftar paralel, dan UX multi-kasir (Tahap 5)
+
+- **Sinkronisasi daftar changed-since (Opsi A)**:
+  - `Inbox::apiConversations()` kini menerima parameter opsional `?since=...` (format `Y-m-d H:i:s` WIB atau ISO-8601; tidak valid → `400`), menyaring di sisi SQL (`updated_at >= since - 2s OR last_message_at >= since - 2s`, jendela tumpang tindih 2 detik untuk granularitas 1 detik), serta mengembalikan `conversations`, `deleted_ids` (percakapan soft-deleted sejak `since - 2s`), dan `server_time`. Tanpa `since`, paginasi lama tetap berlaku dan ikut menyertakan `server_time`.
+  - Perbaikan jalur mutasi: `Inbox::ambilPercakapan()` kini ikut menulis `updated_at` WIB (A2) agar klaim kasir langsung terlihat oleh kasir lain dalam satu tick polling (~6 detik); `catatanInternal()` dan `aksiPesanKeluar()` (edit/hapus pesan keluar) ikut menyentuh `conversations.updated_at` melalui `ConversationModel::touchUpdatedAt()` (A3 opsi a). Batasan terdokumentasi: pesan `outgoing` backlog bertimestamp lama dari WA Web/HP serta `messageEvent`/`messageStatus` hanya memperbarui tabel `messages` dan mengikuti polling thread (4/12 dtk) + putaran penuh fallback.
+  - `inbox-page.js`: tick polling daftar dan `segarkanSetelahAksi()` (menutup `TODO-INBOX-LIST4`) memakai `muatUlangDaftarSejak()` dengan `server_time` dari server (`INBOX_PAGE_CONFIG.serverTime` / respons API). Putaran penuh tetap menjadi fallback berkala (tiap 3 menit), saat reconnect WebSocket, saat `since` gagal/kosong, dan saat pencarian `q` aktif.
+- **Daftar paralel (Opsi E)**: `ambilSemuaConversation()` mengambil halaman secara paralel per batch 5 halaman setelah halaman 1, mengurutkan ulang sesuai nomor halaman dengan dedupe `id`, dan menolak seluruh putaran bila salah satu halaman gagal.
+- **UX tombol aksi & daftar (UX1–UX7)**:
+  - `Ambil`, `Lepas`, `Tutup`, `Tandai Dibaca` (termasuk Nudge 1): optimistic update instan di daftar dan header, tombol disabled + spinner mencegah klik ganda, dan rollback otomatis beserta pesan error server (403/409) saat gagal.
+  - `Snooze` (Follow-up): modal tidak ditutup sebelum respons server; alasan dipertahankan bila gagal dengan tombol `Coba lagi` dan `Coba simpan alasan lagi` jika snooze sukses namun catatan gagal.
+  - `Kirim pesan` / `Kirim media`: status `"Mengirim…"` dan progres `"Mengirim n dari m…"` tampil di `#statusKirimBalasan`.
+  - `Edit` / `Hapus pesan keluar`: optimistic update & rollback di `inbox-thread.js` serta penyegaran entri daftar setelah sukses.
+  - `renderDaftarConversation()` mempertahankan `scrollTop` panel daftar.
+- **Tidak berubah**: WA-Gateway, kontrak WebSocket Gateway, skema database, interval polling, serta aturan `no_order`, harga, dan pembayaran.
+
 ## 2026-12-06 — Cetak thermal: format nomor order (`format_no_order`)
 
 - **Perbaikan tampilan**: jalur cetak thermal ESC/POS server-side (`Cetak::cetakTicketThermal()` dan `Cetak::cetakHeaderThermal()`) kini memformat `no_order` melalui `format_no_order()` sehingga struk dan ticket mencetak label blok 10.000 (mis. `110106` tercetak `B0106`), sama dengan tampilan web dan nota HTML/PDF.

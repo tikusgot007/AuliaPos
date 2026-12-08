@@ -40,6 +40,7 @@ function buatHalaman({ aktif = 5, daftar = [{ id: 5, assigned_to: null }, { id: 
         renderDaftarConversation() { log.push('daftar'); },
         renderThreadHeader() { log.push('header'); },
         terimaPesanTerbaru(id, json, paksa) { log.push(['thread', id, paksa]); },
+        muatUlangDaftarSejak() { log.push('sejak'); },
         muatUlangDaftarConversation() { log.push('penuh'); },
         fetch(url) {
             return new Promise((resolve, reject) => {
@@ -118,22 +119,24 @@ test('respons error atau jaringan gagal: tidak melempar, daftar lama utuh', asyn
     assert.equal(h.jalankan('daftarConversation[0].assigned_to'), null);
 });
 
-test('segarkanSetelahAksi: segar dulu, lalu rekonsiliasi daftar penuh', async () => {
+test('segarkanSetelahAksi: segar dulu, lalu changed-since (tidak memicu putaran penuh)', async () => {
     const h = buatHalaman();
     h.jalankan('segarkanSetelahAksi(5)');
     h.panggilan[0].jawab(sukses({ id: 5, assigned_to: 3 }));
     await flush();
 
-    assert.equal(h.log.indexOf('penuh'), h.log.length - 1, 'daftar penuh jalan terakhir');
-    assert.ok(h.log.indexOf('header') < h.log.indexOf('penuh'));
+    assert.equal(h.log.indexOf('sejak'), h.log.length - 1, 'changed-since jalan terakhir');
+    assert.ok(!h.log.includes('penuh'), 'tidak boleh memicu putaran penuh');
+    assert.ok(h.log.indexOf('header') < h.log.indexOf('sejak'));
 });
 
-test('segarkanSetelahAksi tetap menjalankan daftar penuh walau segar gagal', async () => {
+test('segarkanSetelahAksi tetap menjalankan changed-since walau segar gagal', async () => {
     const h = buatHalaman();
     h.jalankan('segarkanSetelahAksi(5)');
     h.panggilan[0].gagal();
     await flush();
-    assert.ok(h.log.includes('penuh'));
+    assert.ok(h.log.includes('sejak'));
+    assert.ok(!h.log.includes('penuh'));
 });
 
 test('tanpa percakapan aktif dan tanpa id: tidak ada request', async () => {
