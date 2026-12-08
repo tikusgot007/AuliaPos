@@ -1837,9 +1837,9 @@ function tutupPercakapan() {
                 const idx = daftarConversation.findIndex(function(c) {
                     return String(c.id) === String(id);
                 });
-                if (idx !== -1) daftarConversation[idx] = json.conversation;
+                if (idx !== -1) daftarConversation[idx] = Object.assign({}, daftarConversation[idx], json.conversation);
                 if (salinanConversationAktif && String(salinanConversationAktif.id) === String(id)) {
-                    salinanConversationAktif = json.conversation;
+                    salinanConversationAktif = Object.assign({}, salinanConversationAktif, json.conversation);
                 }
             }
             renderDaftarConversation();
@@ -2967,10 +2967,11 @@ function simpanProfilPelanggan(e) {
                     return String(c.id) === String(conversationAktif);
                 });
                 if (idx !== -1) {
-                    daftarConversation[idx] = json.conversation;
+                    daftarConversation[idx] = Object.assign({}, daftarConversation[idx], json.conversation);
                 }
                 renderDaftarConversation();
                 renderThreadHeader();
+                muatUlangDaftarSejak();
             } else {
                 showToast(json.message || 'Gagal menyimpan profil.', 'danger');
             }
@@ -3030,7 +3031,7 @@ function simpanKonfirmasiNomor(e) {
                     return String(c.id) === String(conversationAktif);
                 });
                 if (idx !== -1) {
-                    daftarConversation[idx] = json.conversation;
+                    daftarConversation[idx] = Object.assign({}, daftarConversation[idx], json.conversation);
                 }
                 renderDaftarConversation();
                 renderThreadHeader();
