@@ -376,4 +376,33 @@ final class InboxRealtimeChangedSinceTest extends CIUnitTestCase
         $ids = array_map(static fn (array $c): int => (int) $c['id'], $json['conversations']);
         $this->assertContains($convId, $ids);
     }
+
+    public function testUpdateCustomerProfileAdvancesUpdatedAtAndAppearsInChangedSince(): void
+    {
+        $oldUpdatedAt = '2026-10-01 08:00:00';
+        $id = $this->seedConv([
+            'assigned_to'     => 11,
+            'contact_name'    => 'Nama Lama',
+            'updated_at'      => $oldUpdatedAt,
+            'last_message_at' => $oldUpdatedAt,
+        ]);
+        $since = date('Y-m-d H:i:s', strtotime('-5 seconds'));
+
+        $this->withSession(['isLoggedIn' => true, 'id_user' => 11, 'role' => 'kasir'])
+            ->post('/inbox/percakapan/' . $id . '/profil', [
+                'customer_name' => 'Nama Baru',
+                'phone'         => '081234567890',
+            ])
+            ->assertStatus(200);
+
+        $row = $this->inbox->table('conversations')->where('id', $id)->get()->getRowArray();
+        $this->assertNotNull($row);
+        $this->assertSame('Nama Baru', $row['contact_name']);
+        $this->assertGreaterThan($oldUpdatedAt, $row['updated_at']);
+
+        $json = $this->json($this->getConversations('?since=' . urlencode($since), 12, 'kasir'));
+        $found = array_values(array_filter($json['conversations'], static fn (array $c): bool => (int) $c['id'] === $id));
+        $this->assertCount(1, $found);
+        $this->assertSame('Nama Baru', $found[0]['contact_name']);
+    }
 }

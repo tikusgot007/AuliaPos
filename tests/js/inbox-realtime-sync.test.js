@@ -543,3 +543,145 @@ test('UX6: terapkanEditPesanOptimistic / terapkanHapusPesanOptimistic + pulihkan
     assert.equal(ctx.threadDikenal.get('42').is_revoked, false);
     assert.equal(ctx.threadDikenal.get('42').text, 'Asli');
 });
+
+// ================================================================
+// Regresi: simpanProfilPelanggan, tutupPercakapan, simpanKonfirmasiNomor
+// menggabung ke entri lama (tidak menimpa queue_status/sla_color/match_snippet)
+// ================================================================
+test('simpanProfilPelanggan mempertahankan queue_status, sla_color, response_state, match_snippet dan memanggil muatUlangDaftarSejak', async () => {
+    const reqs = [];
+    let sejakCalls = 0;
+    let renderListCalls = 0;
+    let renderHeaderCalls = 0;
+    const domValues = {
+        editProfilNama: 'Nama Baru',
+        editProfilTelepon: '08123456789',
+        btnSimpanProfil: { disabled: false, innerHTML: '' },
+        modalEditProfil: {},
+    };
+    const ctx = {
+        conversationAktif: 55,
+        daftarConversation: [{
+            id: 55,
+            contact_name: 'Nama Lama',
+            queue_status: 'open',
+            sla_color: 'green',
+            response_state: 'perlu_balas',
+            match_snippet: 'cetak foto',
+        }],
+        INBOX_URL: { percakapan: '/inbox/percakapan/' },
+        document: { getElementById: (id) => ({ value: domValues[id] || '', disabled: false, innerHTML: '' }) },
+        bootstrap: { Modal: { getOrCreateInstance: () => ({ hide() {} }) } },
+        showToast() {},
+        renderDaftarConversation() { renderListCalls++; },
+        renderThreadHeader() { renderHeaderCalls++; },
+        muatUlangDaftarSejak() { sejakCalls++; },
+        encodeURIComponent,
+        fetch(url, opts) {
+            return new Promise((resolve) => reqs.push({ url, opts, resolve }));
+        },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(sliceFunction(PAGE_SOURCE, 'simpanProfilPelanggan'), ctx);
+
+    const ret = vm.runInContext('simpanProfilPelanggan({ preventDefault() {} })', ctx);
+    assert.equal(ret, false);
+    assert.equal(reqs.length, 1);
+
+    reqs[0].resolve({
+        json: async () => ({
+            status: 'success',
+            conversation: { id: 55, contact_name: 'Nama Baru', manual_phone: '628123456789' },
+        }),
+    });
+    await flush();
+
+    assert.equal(ctx.daftarConversation[0].contact_name, 'Nama Baru');
+    assert.equal(ctx.daftarConversation[0].queue_status, 'open');
+    assert.equal(ctx.daftarConversation[0].sla_color, 'green');
+    assert.equal(ctx.daftarConversation[0].response_state, 'perlu_balas');
+    assert.equal(ctx.daftarConversation[0].match_snippet, 'cetak foto');
+    assert.equal(renderListCalls, 1);
+    assert.equal(renderHeaderCalls, 1);
+    assert.equal(sejakCalls, 1);
+});
+
+test('tutupPercakapan menggabung respons ke daftarConversation dan salinanConversationAktif', () => {
+    let capturedOpts = null;
+    const convAwal = {
+        id: 77,
+        status: 'open',
+        jid_type: 'pn',
+        queue_status: 'selesai',
+        sla_color: 'green',
+        match_snippet: 'halo',
+    };
+    const ctx = {
+        INBOX_URL: { percakapan: '/inbox/percakapan/' },
+        daftarConversation: [Object.assign({}, convAwal)],
+        salinanConversationAktif: Object.assign({}, convAwal),
+        showToast() {},
+        renderDaftarConversation() {},
+        renderThreadHeader() {},
+        jalankanAksiHeader(opts) { capturedOpts = opts; },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(sliceFunction(PAGE_SOURCE, 'tutupPercakapan'), ctx);
+    vm.runInContext('tutupPercakapan()', ctx);
+
+    capturedOpts.saatSukses(77, {
+        status: 'success',
+        conversation: { id: 77, status: 'closed', assigned_to: null },
+    });
+
+    assert.equal(ctx.daftarConversation[0].status, 'closed');
+    assert.equal(ctx.daftarConversation[0].queue_status, 'selesai');
+    assert.equal(ctx.daftarConversation[0].sla_color, 'green');
+    assert.equal(ctx.daftarConversation[0].match_snippet, 'halo');
+    assert.equal(ctx.salinanConversationAktif.status, 'closed');
+    assert.equal(ctx.salinanConversationAktif.sla_color, 'green');
+});
+
+test('simpanKonfirmasiNomor mempertahankan queue_status, sla_color, response_state, match_snippet', async () => {
+    const reqs = [];
+    const ctx = {
+        conversationAktif: 88,
+        daftarConversation: [{
+            id: 88,
+            phone: null,
+            queue_status: 'open',
+            sla_color: 'yellow',
+            response_state: 'perlu_balas',
+            match_snippet: 'frame',
+        }],
+        INBOX_URL: { percakapan: '/inbox/percakapan/' },
+        document: { getElementById: (id) => ({ value: id === 'konfirmasiNomorInput' ? '081122334455' : '', disabled: false, innerHTML: '' }) },
+        bootstrap: { Modal: { getOrCreateInstance: () => ({ hide() {} }) } },
+        showToast() {},
+        renderDaftarConversation() {},
+        renderThreadHeader() {},
+        encodeURIComponent,
+        fetch(url, opts) {
+            return new Promise((resolve) => reqs.push({ url, opts, resolve }));
+        },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(sliceFunction(PAGE_SOURCE, 'simpanKonfirmasiNomor'), ctx);
+
+    vm.runInContext('simpanKonfirmasiNomor({ preventDefault() {} })', ctx);
+    assert.equal(reqs.length, 1);
+
+    reqs[0].resolve({
+        json: async () => ({
+            status: 'success',
+            conversation: { id: 88, phone: '6281122334455' },
+        }),
+    });
+    await flush();
+
+    assert.equal(ctx.daftarConversation[0].phone, '6281122334455');
+    assert.equal(ctx.daftarConversation[0].queue_status, 'open');
+    assert.equal(ctx.daftarConversation[0].sla_color, 'yellow');
+    assert.equal(ctx.daftarConversation[0].response_state, 'perlu_balas');
+    assert.equal(ctx.daftarConversation[0].match_snippet, 'frame');
+});
