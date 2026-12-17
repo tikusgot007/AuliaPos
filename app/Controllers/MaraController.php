@@ -6,6 +6,7 @@ use App\Models\ConversationModel;
 use App\Models\MessageModel;
 use App\Models\MaraResolveLogModel;
 use App\Models\MaraSuggestionModel;
+use App\Services\TagihanPenagihanService;
 use Config\Database;
 use Config\Mara as MaraConfig;
 
@@ -651,5 +652,50 @@ class MaraController extends BaseController
         } catch (\Throwable $e) {
             return null;
         }
+    }
+
+    /**
+     * GET /api/inbox/mara/tagihan-merah
+     *
+     * Daftar tagihan merah aktif terkelompok per pelanggan beserta status
+     * sudah/belum ditagih hari ini dan draf pesan Level 1 / Level 2.
+     */
+    public function tagihanMerah()
+    {
+        $hasil = (new TagihanPenagihanService())->daftarSiapTagih();
+
+        return $this->response->setJSON([
+            'status' => 'success',
+            'data'   => $hasil,
+        ]);
+    }
+
+    /**
+     * POST /api/inbox/mara/tagihan-merah/kirim
+     *
+     * Kirim pengingat tagihan merah untuk 1 pelanggan (cek ulang belum lunas,
+     * kunci anti-dobel harian, kirim WA via Gateway, catat Inbox & log).
+     * Body JSON atau form POST: {"pelanggan_id": 123}
+     */
+    public function kirimTagihanMerah()
+    {
+        $json        = $this->request->getJSON(true);
+        $pelangganId = (int) ($json['pelanggan_id'] ?? $this->request->getPost('pelanggan_id') ?? 0);
+
+        if ($pelangganId <= 0) {
+            return $this->response->setStatusCode(400)->setJSON([
+                'status'  => 'error',
+                'message' => 'pelanggan_id wajib diisi.',
+            ]);
+        }
+
+        $hasil = (new TagihanPenagihanService())->kirimKePelanggan($pelangganId, 'mara', null);
+
+        return $this->response
+            ->setStatusCode((int) ($hasil['code'] ?? ($hasil['ok'] ? 200 : 500)))
+            ->setJSON([
+                'status' => $hasil['ok'] ? 'success' : 'error',
+                'data'   => $hasil,
+            ]);
     }
 }
