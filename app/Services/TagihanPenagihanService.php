@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Libraries\BalasanTemplateImageService;
 use App\Libraries\InboxGatewayClient;
 use App\Libraries\InboxOutgoingRequest;
 use App\Libraries\MaraWebhookDispatcher;
@@ -508,7 +509,12 @@ class TagihanPenagihanService
     private function ambilTemplatePembayaran(): array
     {
         try {
-            $row = (new BalasanTemplateModel())->find($this->tagihanConfig->templatePembayaranId);
+            $model = new BalasanTemplateModel();
+            $row   = $model->find($this->tagihanConfig->templatePembayaranId);
+            if (!is_array($row)) {
+                $row = $model->like('nama', 'Qris', 'both')->first()
+                    ?? $model->like('nama', 'Rekening', 'both')->first();
+            }
             if (!is_array($row)) {
                 return ['teks' => null, 'gambar_path' => null];
             }
