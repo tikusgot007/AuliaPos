@@ -199,6 +199,15 @@
                         </button>
                     </li>
 
+                    <!-- LEADERBOARD KARYAWAN -->
+                    <li class="nav-item">
+                        <a class="nav-link <?= $__seg('leaderboard') ? 'active' : '' ?>"
+                            href="<?= base_url('/leaderboard') ?>">
+                            <i class="fas fa-trophy"></i>
+                            <span>Leaderboard</span>
+                        </a>
+                    </li>
+
 
                     <!-- ================================= -->
                     <!-- PEMBAYARAN -->
