@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 2026-12-17 — Leaderboard Karyawan Bulanan (Realtime Polling)
+
+- **Fitur baru (`GET /leaderboard`, `GET /leaderboard/data`, filter `auth`)**:
+  - Menampilkan peringkat bulanan karyawan dalam 3 kategori: **Jumlah Transaksi**, **Nominal Terbanyak** (`SUM(total_dibayar)`), dan **Rasio per Transaksi** (dengan batas minimum **50 transaksi/bulan** agar akun bervolume kecil tidak mendominasi rasio, tetap ikut di dua kategori lain).
+  - Definisi hitungan konsisten dengan `Laporan.php`: berdasarkan `transaksi.tanggal`, mengelompokkan semua user pembuat transaksi (`transaksi.kasir_id`), dan mengecualikan `status IN ('batal', 'mangkrak')`. Peringkat seri di posisi 1 ditampilkan sebagai pemenang bersama.
+  - Menampilkan ringkasan **Pemenang Bulan Lalu** dengan menggabungkan data live MySQL dan archive SQLite (`TransaksiArchiveService::getTransaksiMentah()`) tanpa hitung ganda (`id` live menang).
+- **Realtime**: menggunakan penyegaran berkala (*polling*) JSON setiap **10 detik** ke `GET /leaderboard/data` (jeda otomatis saat tab tidak aktif) dan sorotan halus saat peringkat naik, tanpa mengubah WA-Gateway maupun Inbox.
+- **File baru/diubah**: `app/Services/LeaderboardService.php`, `app/Controllers/Leaderboard.php`, `app/Views/leaderboard/index.php`, `app/Views/layout/main.php`, `app/Config/Routes.php`, `tests/unit/LeaderboardServiceTest.php`, `docs/requirements/2026-12-17-leaderboard-karyawan.md`, `docs/design/2026-12-17-leaderboard-karyawan.md`.
+- **Tidak berubah**: skema database, transaksi, pembayaran, harga manual, `no_order`, Inbox, dan WA-Gateway.
+
 ## 2026-12-08 — Inbox: sinkronisasi changed-since (`?since=`), daftar paralel, dan UX multi-kasir (Tahap 5)
 
 - **Sinkronisasi daftar changed-since (Opsi A)**:

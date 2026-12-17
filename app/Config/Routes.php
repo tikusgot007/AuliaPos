@@ -265,6 +265,10 @@ $routes->get('/laporan/periode-data', 'Laporan::periodeData', ['filter' => 'auth
 $routes->get('/laporan/periode-export', 'Laporan::periodeExport', ['filter' => 'auth']);
 $routes->post('/laporan/export-excel', 'Laporan::exportExcel', ['filter' => 'auth']);
 
+// Route Leaderboard Karyawan
+$routes->get('/leaderboard', 'Leaderboard::index', ['filter' => 'auth']);
+$routes->get('/leaderboard/data', 'Leaderboard::data', ['filter' => 'auth']);
+
 // Route Tagihan
 $routes->get('/tagihan', 'Tagihan::index', ['filter' => 'auth']);
 $routes->get('/tagihan/data', 'Tagihan::data', ['filter' => 'auth']);
