@@ -1,7 +1,14 @@
 <div class="card">
     <div class="card-header bg-primary text-white d-flex justify-content-between align-items-center">
         <h5 class="mb-0"><i class="fas fa-file-invoice"></i> Daftar Tagihan Belum Lunas</h5>
-        <span class="badge bg-dark"><span id="badgeJumlahTagihan">0</span> tagihan</span>
+        <div class="d-flex align-items-center gap-2">
+            <?php if (session()->get('role') === 'admin'): ?>
+                <button type="button" id="btnBukaPenagihanMerah" class="btn btn-sm btn-warning text-dark fw-semibold">
+                    <i class="fab fa-whatsapp"></i> Tagih WA Merah
+                </button>
+            <?php endif; ?>
+            <span class="badge bg-dark"><span id="badgeJumlahTagihan">0</span> tagihan</span>
+        </div>
     </div>
     <div class="card-body">
         <!-- ========================================== -->
@@ -94,6 +101,59 @@
 
         <!-- Komponen payment reusable dimuat saat diperlukan. -->
         <div id="paymentModalContainer"></div>
+
+        <?php if (session()->get('role') === 'admin'): ?>
+        <!-- Modal Pratinjau Penagihan Tagihan Merah (Admin-only) -->
+        <div class="modal fade" id="modalPenagihanMerah" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-lg modal-dialog-scrollable">
+                <div class="modal-content">
+                    <div class="modal-header bg-warning text-dark">
+                        <h5 class="modal-title"><i class="fab fa-whatsapp"></i> Pratinjau Penagihan Tagihan Merah</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Tutup"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="penagihanLoading" class="text-center py-4">
+                            <div class="spinner-border text-primary" role="status"></div>
+                            <p class="mt-2 mb-0 text-muted">Memuat daftar tagihan merah...</p>
+                        </div>
+                        <div id="penagihanKonten" class="d-none">
+                            <div id="penagihanAlertRekening" class="alert alert-warning d-none">
+                                Info rekening resmi toko belum diisi di konfigurasi. Pesan tetap bisa dikirim tanpa blok rekening, atau lengkapi rekening terlebih dahulu.
+                            </div>
+                            <div id="penagihanRingkasan" class="mb-3 small"></div>
+                            <div class="table-responsive">
+                                <table class="table table-sm table-bordered align-middle mb-0">
+                                    <thead class="table-light">
+                                        <tr>
+                                            <th>Pelanggan</th>
+                                            <th>No HP</th>
+                                            <th class="text-center">Nota</th>
+                                            <th class="text-end">Total Sisa</th>
+                                            <th class="text-center">Level</th>
+                                            <th>Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="penagihanTabelBody"></tbody>
+                                </table>
+                            </div>
+                            <div id="penagihanProgress" class="mt-3 d-none">
+                                <div class="progress" style="height: 20px;">
+                                    <div id="penagihanProgressBar" class="progress-bar progress-bar-striped progress-bar-animated" style="width: 0%">0%</div>
+                                </div>
+                                <div id="penagihanProgressText" class="small text-muted mt-1"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Tutup</button>
+                        <button type="button" id="btnKirimPenagihanSekarang" class="btn btn-success" disabled>
+                            <i class="fas fa-paper-plane"></i> Kirim Sekarang
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <?php endif; ?>
 
 
 
@@ -309,6 +369,137 @@
                     e.preventDefault();
                     table.ajax.reload();
                 });
+
+                <?php if (session()->get('role') === 'admin'): ?>
+                var daftarSiapKirim = [];
+                var modalPenagihanEl = document.getElementById('modalPenagihanMerah');
+                var modalPenagihan = modalPenagihanEl ? new bootstrap.Modal(modalPenagihanEl) : null;
+
+                function escHtml(str) {
+                    return String(str == null ? '' : str)
+                        .replace(/&/g, '&amp;')
+                        .replace(/</g, '&lt;')
+                        .replace(/>/g, '&gt;')
+                        .replace(/"/g, '&quot;')
+                        .replace(/'/g, '&#39;');
+                }
+
+                $('#btnBukaPenagihanMerah').on('click', function() {
+                    if (!modalPenagihan) return;
+                    $('#penagihanLoading').removeClass('d-none');
+                    $('#penagihanKonten').addClass('d-none');
+                    $('#penagihanProgress').addClass('d-none');
+                    $('#btnKirimPenagihanSekarang').prop('disabled', true);
+                    modalPenagihan.show();
+
+                    fetch('<?= base_url('/tagihan/penagihan-merah/preview') ?>', {
+                        headers: { 'X-Requested-With': 'XMLHttpRequest' }
+                    })
+                    .then(function(r) { return r.json(); })
+                    .then(function(res) {
+                        $('#penagihanLoading').addClass('d-none');
+                        $('#penagihanKonten').removeClass('d-none');
+                        if (res.status !== 'success' || !res.data) {
+                            $('#penagihanRingkasan').html('<div class="alert alert-danger mb-0">' + escHtml(res.message || 'Gagal memuat pratinjau.') + '</div>');
+                            return;
+                        }
+
+                        var d = res.data;
+                        $('#penagihanAlertRekening').toggleClass('d-none', !!d.rekening_lengkap);
+                        $('#penagihanRingkasan').html(
+                            '<span class="badge bg-success me-1">Siap kirim: ' + d.siap_kirim + '</span>' +
+                            '<span class="badge bg-secondary me-1">Sudah hari ini: ' + d.sudah_terkirim_hari_ini + '</span>' +
+                            '<span class="badge bg-danger me-1">No HP tidak valid: ' + d.tanpa_nomor_valid + '</span>' +
+                            (d.ada_qris ? '<span class="badge bg-primary">QRIS + Rekening aktif</span>' : '')
+                        );
+
+                        daftarSiapKirim = (d.items || []).filter(function(item) { return item.bisa_kirim; });
+                        var rowsHtml = '';
+                        if (!d.items || d.items.length === 0) {
+                            rowsHtml = '<tr><td colspan="6" class="text-center text-muted py-3">Tidak ada tagihan merah aktif saat ini.</td></tr>';
+                        } else {
+                            d.items.forEach(function(item) {
+                                var badgeLevel = item.level >= 2
+                                    ? '<span class="badge bg-danger">Lv 2 (ke-' + item.penagihan_ke + ')</span>'
+                                    : '<span class="badge bg-info text-dark">Lv 1 (ke-' + item.penagihan_ke + ')</span>';
+                                var statusHtml = '';
+                                if (item.sudah_ditagih_hari_ini) {
+                                    statusHtml = '<span class="badge bg-secondary">Sudah dikirim hari ini</span>';
+                                } else if (!item.nomor_valid) {
+                                    statusHtml = '<span class="badge bg-danger">Nomor HP tidak valid</span>';
+                                } else {
+                                    statusHtml = '<span class="badge bg-success">Siap kirim</span>';
+                                }
+                                rowsHtml += '<tr data-pid="' + item.pelanggan_id + '">' +
+                                    '<td><strong>' + escHtml(item.pelanggan_nama) + '</strong>' +
+                                    '<details class="mt-1"><summary class="small text-primary" style="cursor:pointer">Lihat draf WA</summary>' +
+                                    '<pre class="small bg-light p-2 mt-1 mb-0 border rounded" style="white-space:pre-wrap">' + escHtml(item.pesan_teks) + '</pre></details></td>' +
+                                    '<td>' + escHtml(item.no_hp || '-') + '</td>' +
+                                    '<td class="text-center">' + item.jumlah_nota + '</td>' +
+                                    '<td class="text-end">' + escHtml(item.total_sisa_formatted) + '</td>' +
+                                    '<td class="text-center">' + badgeLevel + '</td>' +
+                                    '<td class="status-kirim-cell">' + statusHtml + '</td>' +
+                                    '</tr>';
+                            });
+                        }
+                        $('#penagihanTabelBody').html(rowsHtml);
+                        $('#btnKirimPenagihanSekarang').prop('disabled', daftarSiapKirim.length === 0);
+                    })
+                    .catch(function() {
+                        $('#penagihanLoading').addClass('d-none');
+                        $('#penagihanKonten').removeClass('d-none');
+                        $('#penagihanRingkasan').html('<div class="alert alert-danger mb-0">Gagal menghubungi server.</div>');
+                    });
+                });
+
+                $('#btnKirimPenagihanSekarang').on('click', async function() {
+                    if (!daftarSiapKirim.length) return;
+                    var btn = $(this);
+                    btn.prop('disabled', true);
+                    $('#penagihanProgress').removeClass('d-none');
+
+                    var total = daftarSiapKirim.length;
+                    var sukses = 0;
+                    var gagal = 0;
+
+                    for (var i = 0; i < total; i++) {
+                        var item = daftarSiapKirim[i];
+                        var persen = Math.round(((i + 1) / total) * 100);
+                        $('#penagihanProgressText').text('Mengirim ke ' + item.pelanggan_nama + ' (' + (i + 1) + '/' + total + ')...');
+
+                        var cell = $('#penagihanTabelBody tr[data-pid="' + item.pelanggan_id + '"] .status-kirim-cell');
+                        try {
+                            var resp = await fetch('<?= base_url('/tagihan/penagihan-merah/kirim') ?>', {
+                                method: 'POST',
+                                headers: {
+                                    'Content-Type': 'application/json',
+                                    'X-Requested-With': 'XMLHttpRequest'
+                                },
+                                body: JSON.stringify({ pelanggan_id: item.pelanggan_id })
+                            });
+                            var json = await resp.json();
+                            if (resp.ok && json.status === 'success') {
+                                sukses++;
+                                cell.html('<span class="badge bg-success">Terkirim</span>');
+                            } else {
+                                gagal++;
+                                cell.html('<span class="badge bg-danger" title="' + escHtml(json.message || '') + '">Gagal</span>');
+                            }
+                        } catch (e) {
+                            gagal++;
+                            cell.html('<span class="badge bg-danger">Error jaringan</span>');
+                        }
+
+                        $('#penagihanProgressBar').css('width', persen + '%').text(persen + '%');
+                        if (i < total - 1) {
+                            await new Promise(function(resolve) { setTimeout(resolve, 1500); });
+                        }
+                    }
+
+                    $('#penagihanProgressText').text('Selesai: ' + sukses + ' terkirim, ' + gagal + ' gagal.');
+                    showToast('Penagihan selesai: ' + sukses + ' terkirim, ' + gagal + ' gagal.', gagal > 0 ? 'warning' : 'success');
+                });
+                <?php endif; ?>
             });
         </script>
 

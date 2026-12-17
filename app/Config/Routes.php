@@ -51,6 +51,8 @@ $routes->get('/api/inbox/mara/resolve/(:num)', 'MaraController::resolve/$1', ['f
 // resolve/webhook yang sudah live TIDAK disentuh. Lihat
 // docs/requirements/2026-10-13-mara-saran-ke-kasir.md.
 $routes->post('/api/inbox/mara/suggestions', 'MaraController::suggestions', ['filter' => 'maratoken']);
+$routes->get('/api/inbox/mara/tagihan-merah', 'MaraController::tagihanMerah', ['filter' => 'maratoken']);
+$routes->post('/api/inbox/mara/tagihan-merah/kirim', 'MaraController::kirimTagihanMerah', ['filter' => 'maratoken']);
 
 // ==========================================
 // ROUTE REKONSILIASI AUTO-HEAL INBOX (WAGRAB -> AULIAPOS)
@@ -268,6 +270,8 @@ $routes->get('/tagihan', 'Tagihan::index', ['filter' => 'auth']);
 $routes->get('/tagihan/data', 'Tagihan::data', ['filter' => 'auth']);
 $routes->get('/tagihan/detail/(:num)', 'Tagihan::detail/$1', ['filter' => 'auth']);
 $routes->post('/tagihan/lunasi/(:num)', 'Tagihan::lunasi/$1', ['filter' => 'auth']);
+$routes->get('/tagihan/penagihan-merah/preview', 'Tagihan::previewPenagihan', ['filter' => 'auth']);
+$routes->post('/tagihan/penagihan-merah/kirim', 'Tagihan::kirimPenagihan', ['filter' => 'auth']);
 
 // Route API
 $routes->post('/api/get-sisa-tagihan', 'Api::getSisaTagihan', ['filter' => 'auth']);

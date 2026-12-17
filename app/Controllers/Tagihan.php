@@ -9,6 +9,7 @@ use App\Models\PelangganModel;
 use App\Models\UserModel;
 use App\Services\KalkulasiJatuhTempo;
 use App\Services\KalkulasiStatusPembayaran;
+use App\Services\TagihanPenagihanService;
 use Config\Tagihan as TagihanConfig;
 
 class Tagihan extends BaseController
@@ -392,5 +393,63 @@ class Tagihan extends BaseController
             'sisa' => 0,
             'status_pembayaran' => 'lunas'
         ]);
+    }
+
+    /**
+     * GET /tagihan/penagihan-merah/preview (admin-only)
+     *
+     * Pratinjau daftar pelanggan yang memiliki tagihan merah siap dikirim WA.
+     */
+    public function previewPenagihan()
+    {
+        if (!session()->get('isLoggedIn') || session()->get('role') !== 'admin') {
+            return $this->response->setStatusCode(403)->setJSON([
+                'status'  => 'error',
+                'message' => 'Akses ditolak. Hanya untuk admin.',
+            ]);
+        }
+
+        $hasil = (new TagihanPenagihanService())->daftarSiapTagih();
+
+        return $this->response->setJSON([
+            'status' => 'success',
+            'data'   => $hasil,
+        ]);
+    }
+
+    /**
+     * POST /tagihan/penagihan-merah/kirim (admin-only)
+     *
+     * Eksekusi kirim pengingat tagihan merah untuk 1 pelanggan dari UI admin.
+     */
+    public function kirimPenagihan()
+    {
+        if (!session()->get('isLoggedIn') || session()->get('role') !== 'admin') {
+            return $this->response->setStatusCode(403)->setJSON([
+                'status'  => 'error',
+                'message' => 'Akses ditolak. Hanya untuk admin.',
+            ]);
+        }
+
+        $json        = $this->request->getJSON(true);
+        $pelangganId = (int) ($json['pelanggan_id'] ?? $this->request->getPost('pelanggan_id') ?? 0);
+
+        if ($pelangganId <= 0) {
+            return $this->response->setStatusCode(400)->setJSON([
+                'status'  => 'error',
+                'message' => 'pelanggan_id wajib diisi.',
+            ]);
+        }
+
+        $userId = (int) session()->get('id_user');
+        $hasil  = (new TagihanPenagihanService())->kirimKePelanggan($pelangganId, 'admin_ui', $userId > 0 ? $userId : null);
+
+        return $this->response
+            ->setStatusCode((int) ($hasil['code'] ?? ($hasil['ok'] ? 200 : 500)))
+            ->setJSON([
+                'status'  => $hasil['ok'] ? 'success' : 'error',
+                'message' => $hasil['message'] ?? ($hasil['ok'] ? 'Terkirim.' : 'Gagal mengirim.'),
+                'data'    => $hasil,
+            ]);
     }
 }
