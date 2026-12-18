@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 2026-12-18 — Konfirmasi Refund Otomatis saat Edit Nota & Pilihan Kategori Kas Keluar
+
+- **Konfirmasi refund saat edit transaksi (`Transaksi::edit()`, `Transaksi::updateTransaksi()`, `app/Views/kasir/edit.php`)**:
+  - Ketika edit transaksi menurunkan `grand_total` dan memunculkan tambahan kelebihan bayar (`tambahan_kelebihan_bayar > 0`), halaman edit menampilkan modal konfirmasi dengan 3 pilihan: **Simpan & Catat Refund**, **Simpan Tanpa Catat Refund**, atau **Kembali Edit**.
+  - Hanya jika pengguna memilih **Simpan & Catat Refund** (`catat_refund: true`), backend mencatat selisih tambahan tersebut ke `cash_expense` (`kategori = 'refund_penjualan'`, tanggal hari ini) dalam satu transaksi database atomik bersama update nota.
+  - Pengaman: hanya selisih baru (delta) yang dicatat agar edit berulang tidak menggandakan refund; ditolak (`422`) bila hari ini sudah ada snapshot `closing_kas`; peringatan metode bayar non-tunai ditampilkan bila pembayaran awal memakai QRIS/Transfer.
+- **Pilihan kategori di Kas Keluar (`Cash::pengeluaran()`, `Cash::tambahPengeluaran()`, `Cash::updatePengeluaran()`, `CashExpenseModel`, `app/Views/cash/pengeluaran.php`)**:
+  - Modal Kas Keluar kini menampilkan dropdown kategori (`CashExpenseModel::KATEGORI_KELUAR`: `pengeluaran`, `refund_penjualan`, `penyesuaian`) dan backend memvalidasi serta menyimpan/memperbarui kategori tersebut (default tetap `pengeluaran` bila tidak dikirim).
+- **Tidak berubah**: skema database (tanpa migrasi baru), jalur pembayaran POS, alur Inbox, dan WA-Gateway.
+
 ## 2026-12-17 — Leaderboard Karyawan Bulanan (Realtime Polling)
 
 - **Fitur baru (`GET /leaderboard`, `GET /leaderboard/data`, filter `auth`)**:

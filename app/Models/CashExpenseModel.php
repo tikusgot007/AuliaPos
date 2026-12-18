@@ -7,6 +7,11 @@ use Config\Database;
 
 class CashExpenseModel extends Model
 {
+    /**
+     * Kategori kas keluar yang dapat dipilih pengguna.
+     */
+    public const KATEGORI_KELUAR = ['pengeluaran', 'refund_penjualan', 'penyesuaian'];
+
     protected $table         = 'cash_expense';
     protected $primaryKey    = 'id';
     protected $useTimestamps = true;
@@ -128,7 +133,8 @@ class CashExpenseModel extends Model
      */
     public function simpanPengeluaran($data)
     {
-        $data['kategori'] = 'pengeluaran';
+        $kategori = trim((string) ($data['kategori'] ?? 'pengeluaran'));
+        $data['kategori'] = $kategori !== '' ? $kategori : 'pengeluaran';
         $data['user_id'] = $data['user_id'] ?? session()->get('id_user') ?? 1;
 
         if (empty($data['tanggal'])) {
@@ -182,7 +188,7 @@ class CashExpenseModel extends Model
     public function updatePengeluaran($id, $data, int $userId)
     {
         // 🔥 Pastikan data yang diupdate hanya field yang diizinkan
-        $allowed = ['tanggal', 'nominal', 'keterangan', 'penerima', 'updated_at'];
+        $allowed = ['tanggal', 'kategori', 'nominal', 'keterangan', 'penerima', 'updated_at'];
         $filtered = array_intersect_key($data, array_flip($allowed));
 
         $filtered['updated_at'] = date('Y-m-d H:i:s');
