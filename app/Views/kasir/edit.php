@@ -8,10 +8,9 @@
         &mdash; status pembayaran saat ini:
         <strong class="text-uppercase"><?= esc($transaksi['status_pembayaran'] ?? 'belum_bayar') ?></strong>,
         sudah dibayar <strong>Rp <?= number_format((float) ($transaksi['total_dibayar'] ?? 0), 0, ',', '.') ?></strong>.
-        Jika total baru lebih kecil dari yang sudah dibayar, selisihnya tercatat sebagai
-        <strong>kelebihan bayar</strong> pada transaksi ini (bukan direfund otomatis).
-        Refund fisik ke pelanggan, kalau memang diperlukan, dicatat manual lewat
-        <strong>Kas Keluar &rarr; kategori "Refund Penjualan"</strong>.
+        Jika total baru lebih kecil dari yang sudah dibayar, sistem akan meminta konfirmasi
+        apakah selisihnya dikembalikan ke pelanggan dan langsung dicatat ke
+        <strong>Kas Keluar &rarr; Refund Penjualan</strong>.
     </div>
     <a href="<?= base_url('/transaksi/detail/' . $transaksi_id) ?>" class="btn btn-sm btn-outline-secondary">
         <i class="fas fa-arrow-left"></i> Kembali ke Detail
@@ -353,7 +352,7 @@
                 <?php endif; ?>
 
                 <div class="d-grid gap-2 mt-2">
-                    <button class="btn btn-success" onclick="simpanPerubahanTransaksi()">
+                    <button class="btn btn-success" id="btnSimpanPerubahanEdit" onclick="simpanPerubahanTransaksi()">
                         <i class="fas fa-save"></i> Simpan Perubahan
                     </button>
                     <a class="btn btn-outline-secondary" href="<?= base_url('/transaksi/detail/' . $transaksi_id) ?>">
@@ -368,6 +367,57 @@
 <?= $this->include('kasir/modal_banner') ?>
 
 <?= $this->include('kasir/modal_produk') ?>
+
+<!-- MODAL KONFIRMASI REFUND KELEBIHAN BAYAR SAAT EDIT -->
+<div class="modal fade" id="modalKonfirmasiRefundEdit" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header bg-warning text-dark">
+                <h5 class="modal-title">
+                    <i class="fas fa-hand-holding-usd"></i> Konfirmasi Refund Kelebihan Bayar
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Tutup"></button>
+            </div>
+            <div class="modal-body">
+                <p class="mb-2">Total tagihan baru lebih kecil dari pembayaran yang sudah masuk.</p>
+                <div class="border rounded p-2 bg-light mb-3 small">
+                    <div class="d-flex justify-content-between">
+                        <span>Sudah Dibayar</span>
+                        <strong id="refundEditSudahDibayar">Rp 0</strong>
+                    </div>
+                    <div class="d-flex justify-content-between">
+                        <span>Tagihan Baru</span>
+                        <strong id="refundEditTagihanBaru">Rp 0</strong>
+                    </div>
+                    <hr class="my-1">
+                    <div class="d-flex justify-content-between text-danger">
+                        <span>Tambahan Kelebihan Bayar</span>
+                        <strong id="refundEditSelisih">Rp 0</strong>
+                    </div>
+                </div>
+                <div class="alert alert-info py-2 px-3 small mb-3 d-none" id="refundEditMetodeWarning"></div>
+                <div class="mb-2">
+                    <label for="refundEditPenerima" class="form-label small fw-semibold">Penerima Uang Refund</label>
+                    <input type="text" class="form-control form-control-sm" id="refundEditPenerima" maxlength="150" placeholder="Nama penerima">
+                </div>
+                <div class="text-muted small">
+                    Jika uang fisik dikembalikan ke pelanggan hari ini, klik <strong>Simpan &amp; Catat Refund</strong> agar otomatis tercatat ke Kas Keluar (Refund Penjualan).
+                </div>
+            </div>
+            <div class="modal-footer d-flex justify-content-between flex-wrap gap-2">
+                <button type="button" class="btn btn-light btn-sm" data-bs-dismiss="modal">Kembali Edit</button>
+                <div class="d-flex gap-2">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="btnSimpanEditTanpaRefund">
+                        Simpan Tanpa Catat Refund
+                    </button>
+                    <button type="button" class="btn btn-warning btn-sm fw-semibold" id="btnSimpanEditDenganRefund">
+                        <i class="fas fa-check"></i> Simpan &amp; Catat Refund
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
 
 <?= $this->section('scripts') ?>
 
@@ -540,6 +590,9 @@
     // SIMPAN PERUBAHAN
     // ================================================================
     const EDIT_TRANSAKSI_ID = <?= (int) $transaksi_id ?>;
+    const EDIT_GRAND_TOTAL_AWAL = <?= json_encode((float) ($transaksi['grand_total'] ?? 0)) ?>;
+    const EDIT_SUDAH_DIBAYAR = <?= json_encode((float) ($transaksi['total_dibayar'] ?? 0)) ?>;
+    const EDIT_METODE_BAYAR_AKTIF = <?= json_encode($metode_pembayaran_aktif ?? []) ?>;
     const UPDATE_TRANSAKSI_URL = '<?= base_url('/transaksi/update-transaksi/' . $transaksi_id) ?>';
     const DETAIL_TRANSAKSI_URL = '<?= base_url('/transaksi/detail/' . $transaksi_id) ?>';
 
@@ -580,18 +633,28 @@
         };
     }
 
-    function simpanPerubahanTransaksi() {
-        if (getCartItemCount() === 0) {
-            showToast('Item transaksi kosong. Tidak bisa disimpan.', 'warning');
-            return;
-        }
+    function bacaTotalBaruEdit() {
+        const elTotal = document.getElementById('totalBayar');
+        const digits = String(elTotal ? elTotal.textContent : '0').replace(/[^\d]/g, '');
+        return digits ? parseInt(digits, 10) : 0;
+    }
 
-        if (!cekKategoriDanNoOrder()) {
-            return;
-        }
+    function formatRupiahEdit(n) {
+        return 'Rp ' + Math.round(Math.abs(n)).toLocaleString('id-ID');
+    }
 
+    function setTombolSimpanEditDisabled(disabled) {
+        $('#btnSimpanPerubahanEdit, #btnSimpanEditTanpaRefund, #btnSimpanEditDenganRefund').prop('disabled', disabled);
+    }
+
+    function kirimUpdateTransaksi(catatRefund) {
         const payload = buildUpdatePayload();
+        payload.catat_refund = !!catatRefund;
+        if (catatRefund) {
+            payload.penerima_refund = ($('#refundEditPenerima').val() || '').trim();
+        }
 
+        setTombolSimpanEditDisabled(true);
         showToast('⏳ Menyimpan perubahan...', 'info');
 
         $.ajax({
@@ -602,21 +665,27 @@
             dataType: 'json',
             success: function(response) {
                 if (response.status !== 'success') {
+                    setTombolSimpanEditDisabled(false);
                     showToast('❌ ' + (response.message || 'Gagal menyimpan perubahan.'), 'danger');
                     return;
                 }
 
-                const adaKelebihan = Number(response.kelebihan_bayar) > 0;
+                const modalEl = document.getElementById('modalKonfirmasiRefundEdit');
+                if (modalEl && typeof bootstrap !== 'undefined' && bootstrap.Modal) {
+                    const instance = bootstrap.Modal.getInstance(modalEl);
+                    if (instance) instance.hide();
+                }
 
-                // Kalau ada kelebihan bayar, pakai gaya 'warning' (lebih menonjol)
-                // supaya kasir tidak melewatkan info ini sebelum diarahkan ke detail.
-                showToast('✅ ' + response.message, adaKelebihan ? 'warning' : 'success');
+                const adaKelebihan = Number(response.kelebihan_bayar) > 0;
+                const gayaToast = response.refund_dicatat ? 'success' : (adaKelebihan ? 'warning' : 'success');
+                showToast('✅ ' + response.message, gayaToast);
 
                 setTimeout(function() {
                     window.location.href = response.redirect || DETAIL_TRANSAKSI_URL;
-                }, adaKelebihan ? 1800 : 900);
+                }, (adaKelebihan || response.refund_dicatat) ? 1800 : 900);
             },
             error: function(xhr) {
+                setTombolSimpanEditDisabled(false);
                 console.error('Update transaksi error:', xhr.responseText);
                 let message = 'Gagal menyimpan perubahan transaksi.';
                 if (xhr.responseJSON && xhr.responseJSON.message) {
@@ -626,6 +695,58 @@
             }
         });
     }
+
+    function simpanPerubahanTransaksi() {
+        if (getCartItemCount() === 0) {
+            showToast('Item transaksi kosong. Tidak bisa disimpan.', 'warning');
+            return;
+        }
+
+        if (!cekKategoriDanNoOrder()) {
+            return;
+        }
+
+        const totalBaru = bacaTotalBaruEdit();
+        const kelebihanAwal = Math.max(0, EDIT_SUDAH_DIBAYAR - EDIT_GRAND_TOTAL_AWAL);
+        const kelebihanBaru = Math.max(0, EDIT_SUDAH_DIBAYAR - totalBaru);
+        const tambahanKelebihan = Math.max(0, kelebihanBaru - kelebihanAwal);
+
+        if (tambahanKelebihan > 0) {
+            document.getElementById('refundEditSudahDibayar').textContent = formatRupiahEdit(EDIT_SUDAH_DIBAYAR);
+            document.getElementById('refundEditTagihanBaru').textContent = formatRupiahEdit(totalBaru);
+            document.getElementById('refundEditSelisih').textContent = formatRupiahEdit(tambahanKelebihan);
+
+            const namaPel = (document.getElementById('namaPelanggan')?.value || '').trim();
+            const atasNama = (document.getElementById('atasNama')?.value || '').trim();
+            const penerimaDefault = atasNama && namaPel ? `${atasNama} (${namaPel})` : (namaPel || 'Pelanggan');
+            document.getElementById('refundEditPenerima').value = penerimaDefault;
+
+            const nonTunai = (EDIT_METODE_BAYAR_AKTIF || []).filter((m) => m && m !== 'TUNAI');
+            const warnEl = document.getElementById('refundEditMetodeWarning');
+            if (nonTunai.length > 0) {
+                warnEl.textContent = 'Pembayaran awal memakai metode ' + EDIT_METODE_BAYAR_AKTIF.join(', ') +
+                    '. Catat refund ke Kas Keluar hanya jika uang pengembalian benar-benar diambil dari laci tunai.';
+                warnEl.classList.remove('d-none');
+            } else {
+                warnEl.textContent = '';
+                warnEl.classList.add('d-none');
+            }
+
+            const modalEl = document.getElementById('modalKonfirmasiRefundEdit');
+            bootstrap.Modal.getOrCreateInstance(modalEl).show();
+            return;
+        }
+
+        kirimUpdateTransaksi(false);
+    }
+
+    $('#btnSimpanEditTanpaRefund').on('click', function() {
+        kirimUpdateTransaksi(false);
+    });
+
+    $('#btnSimpanEditDenganRefund').on('click', function() {
+        kirimUpdateTransaksi(true);
+    });
 
     // ================================================================
     // INDIKATOR LIVE: SISA vs LEBIH BAYAR

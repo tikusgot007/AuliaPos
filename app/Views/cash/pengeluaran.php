@@ -122,6 +122,15 @@
                     </div>
 
                     <div class="form-group">
+                        <label for="pengeluaranKategori">Kategori <span class="text-danger">*</span></label>
+                        <select class="form-control" id="pengeluaranKategori" name="kategori" required>
+                            <?php foreach ($kategori_list as $kat): ?>
+                                <option value="<?= esc($kat) ?>"><?= esc(ucfirst(str_replace('_', ' ', $kat))) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+
+                    <div class="form-group">
                         <label for="pengeluaranNominal">Nominal <span class="text-danger">*</span></label>
                         <div class="input-group">
                             <div class="input-group-prepend">
@@ -204,6 +213,7 @@
             $('#formPengeluaranTitle').text('Tambah Pengeluaran');
             $('#pengeluaranId').val(0);
             $('#formPengeluaran')[0].reset();
+            $('#pengeluaranKategori').val('pengeluaran');
             $('#pengeluaranTanggal').val(getLocalDateTime());
             $('#btnSimpanPengeluaran').html('<i class="fas fa-save"></i> Simpan');
 
@@ -249,6 +259,7 @@
                         // 🔥 Format tanggal untuk input datetime-local
                         var tanggal = data.tanggal.replace(' ', 'T');
                         $('#pengeluaranTanggal').val(tanggal.slice(0, 16));
+                        $('#pengeluaranKategori').val(data.kategori || 'pengeluaran');
 
                         // 🔥 Pastikan nominal terisi dengan benar
                         var nominal = parseFloat(data.nominal) || 0;
@@ -290,6 +301,7 @@
         $('#btnSimpanPengeluaran').on('click', function() {
             var data = {
                 tanggal: $('#pengeluaranTanggal').val(),
+                kategori: $('#pengeluaranKategori').val() || 'pengeluaran',
                 nominal: parseFloat($('#pengeluaranNominal').val()) || 0,
                 keterangan: $('#pengeluaranKeterangan').val().trim(),
                 penerima: $('#pengeluaranPenerima').val().trim(),

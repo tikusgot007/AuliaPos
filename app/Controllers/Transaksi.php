@@ -1255,6 +1255,12 @@ class Transaksi extends BaseController
             $selectedNoOrder
         );
 
+        $pembayaranAktif = (new PembayaranModel())->getPembayaranByTransaksi($id);
+        $metodePembayaranAktif = array_values(array_unique(array_filter(array_map(
+            static fn (array $p): string => strtoupper(trim((string) ($p['metode'] ?? ''))),
+            $pembayaranAktif
+        ))));
+
         $data = [
             'title' => 'Edit Transaksi | AULIA',
             'content' => 'kasir/edit',
@@ -1287,6 +1293,7 @@ class Transaksi extends BaseController
 
             'available_no_orders' => $availableNoOrders,
             'selected_no_order' => $selectedNoOrder,
+            'metode_pembayaran_aktif' => $metodePembayaranAktif,
         ];
 
         return view('layout/main', $data);
@@ -1358,6 +1365,9 @@ class Transaksi extends BaseController
         // diresolusi ulang dari master pelanggan di bawah (read-only).
         $diskonPelangganAktif = !empty($request['diskon_pelanggan_aktif']);
         $noOrderInput = trim((string) ($request['no_order'] ?? ''));
+        $catatRefund = !empty($request['catat_refund']);
+        $penerimaRefundInput = trim((string) ($request['penerima_refund'] ?? ''));
+        $grandTotalLama = (float) ($transaksi['grand_total'] ?? 0);
 
         // ==========================================
         // 3. PARSE NO ORDER
@@ -1507,9 +1517,11 @@ class Transaksi extends BaseController
         // Catatan arsitektur (lihat docs/aturan-bisnis-AULIA.md
         // Section 6, 7, 12, 16, 22):
         //
-        // - Edit transaksi TIDAK PERNAH mencatat refund otomatis.
-        //   Refund adalah proses tersendiri (Kas Keluar > kategori
-        //   'refund_penjualan'), diputuskan manual oleh kasir.
+        // - Edit transaksi tidak mencatat refund tanpa persetujuan.
+        //   Bila grand_total baru turun dan memunculkan tambahan kelebihan
+        //   bayar, kasir/admin dikonfirmasi di UI; hanya jika disetujui
+        //   (`catat_refund = true`), tambahan selisihnya dicatat ke
+        //   `cash_expense` ('refund_penjualan') dalam transaksi DB yang sama.
         // - total_dibayar & status_pembayaran BUKAN dihitung manual
         //   di sini. Keduanya cache/denormalisasi dari
         //   SUM(pembayaran WHERE status='aktif') — sumber kebenaran
@@ -1517,8 +1529,7 @@ class Transaksi extends BaseController
         //   dipanggil setelah grand_total baru tersimpan (lihat step 11).
         // - Kalau grand_total baru < total pembayaran aktif yang sudah
         //   ada, itu SAH: hasilnya kelebihan bayar (status tetap
-        //   'lunas'), bukan kondisi error. Kelebihan bayar dihitung
-        //   di response, ditampilkan di UI, ditindaklanjuti manual.
+        //   'lunas'), bukan kondisi error.
 
         $detailItems = [];
 
@@ -1619,6 +1630,63 @@ class Transaksi extends BaseController
             $totalDibayar = (float) $sinkron['total_dibayar'];
             $statusPembayaran = $sinkron['status_pembayaran'];
 
+            $kelebihanSebelum = max(0.0, $totalDibayar - $grandTotalLama);
+            $kelebihanSesudah = max(0.0, $totalDibayar - $grandTotal);
+            $tambahanKelebihan = max(0.0, $kelebihanSesudah - $kelebihanSebelum);
+            $refundDicatat = false;
+            $refundNominal = 0.0;
+
+            if ($catatRefund && $tambahanKelebihan > 0.0001) {
+                $tanggalRefund = date('Y-m-d H:i:s');
+                $hariRefund = date('Y-m-d', strtotime($tanggalRefund));
+
+                if ((new \App\Models\ClosingKasModel())->getByTanggal($hariRefund)) {
+                    throw new \RuntimeException(
+                        'Tanggal ' . $hariRefund . ' sudah di-closing sehingga refund otomatis tidak dapat dicatat.',
+                        422
+                    );
+                }
+
+                $penerimaRefund = $penerimaRefundInput;
+                if ($penerimaRefund === '') {
+                    if ($finalPelangganId !== null) {
+                        $pelangganRefund = $pelangganModel->find($finalPelangganId);
+                        if ($pelangganRefund) {
+                            $penerimaRefund = \App\Libraries\PelangganResolver::tampil(
+                                (string) ($pelangganRefund['nama'] ?? ''),
+                                $atasNamaFinal
+                            );
+                        }
+                    }
+                    if ($penerimaRefund === '') {
+                        $penerimaRefund = 'Pelanggan';
+                    }
+                }
+
+                $expenseModel = new \App\Models\CashExpenseModel();
+                $keteranganRefund = mb_substr(
+                    'Refund kelebihan bayar ' . ($transaksi['kode_invoice'] ?? ('#' . $id)) . ' (edit transaksi)',
+                    0,
+                    255
+                );
+
+                $insertedRefund = $expenseModel->simpanPengeluaran([
+                    'tanggal'    => $tanggalRefund,
+                    'kategori'   => 'refund_penjualan',
+                    'nominal'    => $tambahanKelebihan,
+                    'keterangan' => $keteranganRefund,
+                    'penerima'   => mb_substr($penerimaRefund, 0, 150),
+                    'user_id'    => (int) (session()->get('id_user') ?? 1),
+                ]);
+
+                if ($insertedRefund === false) {
+                    throw new \Exception('Gagal mencatat refund penjualan ke Kas Keluar.');
+                }
+
+                $refundDicatat = true;
+                $refundNominal = $tambahanKelebihan;
+            }
+
             // --------------------------------------
             // Selesaikan transaksi database
             // --------------------------------------
@@ -1645,15 +1713,23 @@ class Transaksi extends BaseController
             // --------------------------------------
 
             $sisaTagihan = max(0, $grandTotal - $totalDibayar);
-            $kelebihanBayar = max(0, $totalDibayar - $grandTotal);
+            $kelebihanBayar = $kelebihanSesudah;
+
+            if ($refundDicatat) {
+                $pesanRespon = 'Transaksi berhasil diperbarui dan refund Rp'
+                    . number_format($refundNominal, 0, ',', '.')
+                    . ' sudah dicatat ke Kas Keluar (Refund Penjualan).';
+            } elseif ($kelebihanBayar > 0) {
+                $pesanRespon = 'Transaksi berhasil diperbarui. Ada kelebihan bayar Rp'
+                    . number_format($kelebihanBayar, 0, ',', '.')
+                    . ' — refund fisik (jika perlu) dicatat manual lewat Kas Keluar.';
+            } else {
+                $pesanRespon = 'Transaksi berhasil diperbarui.';
+            }
 
             return $this->response->setJSON([
                 'status'                         => 'success',
-                'message'                        => $kelebihanBayar > 0
-                    ? 'Transaksi berhasil diperbarui. Ada kelebihan bayar Rp'
-                    . number_format($kelebihanBayar, 0, ',', '.')
-                    . ' — refund fisik (jika perlu) dicatat manual lewat Kas Keluar.'
-                    : 'Transaksi berhasil diperbarui.',
+                'message'                        => $pesanRespon,
                 'transaksi_id'                   => (int) $id,
                 'invoice'                        => $transaksi['kode_invoice'],
                 'grand_total'                    => $grandTotal,
@@ -1662,6 +1738,9 @@ class Transaksi extends BaseController
                 'total_dibayar'                  => $totalDibayar,
                 'sisa_tagihan'                   => $sisaTagihan,
                 'kelebihan_bayar'                => $kelebihanBayar,
+                'tambahan_kelebihan_bayar'       => $tambahanKelebihan,
+                'refund_dicatat'                 => $refundDicatat,
+                'refund_nominal'                 => $refundNominal,
                 'status_pembayaran'              => $statusPembayaran,
                 'redirect'                       => base_url(
                     '/transaksi/detail/' . $id

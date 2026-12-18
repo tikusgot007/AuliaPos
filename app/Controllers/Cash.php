@@ -507,7 +507,7 @@ class Cash extends BaseController
             'tanggal_akhir' => $tanggalAkhir,
             'kategori_filter' => $kategori,
             'total_pengeluaran' => $expenseModel->getTotalPengeluaran($tanggalAwal, $tanggalAkhir),
-            'kategori_list' => ['pengeluaran', 'refund_penjualan', 'penyesuaian'],
+            'kategori_list' => CashExpenseModel::KATEGORI_KELUAR,
         ];
 
         return view('layout/main', $data);
@@ -521,9 +521,20 @@ class Cash extends BaseController
         $request = $this->request->getJSON(true);
 
         $nominal = (float) ($request['nominal'] ?? 0);
+        $kategori = trim((string) ($request['kategori'] ?? 'pengeluaran'));
+        if ($kategori === '') {
+            $kategori = 'pengeluaran';
+        }
         $keterangan = trim($request['keterangan'] ?? '');
         $penerima = trim($request['penerima'] ?? '');
         $tanggal = $request['tanggal'] ?? date('Y-m-d H:i:s');
+
+        if (!in_array($kategori, CashExpenseModel::KATEGORI_KELUAR, true)) {
+            return $this->response->setJSON([
+                'status' => 'error',
+                'message' => 'Kategori pengeluaran tidak valid.'
+            ]);
+        }
 
         if ($nominal <= 0) {
             return $this->response->setJSON([
@@ -552,6 +563,7 @@ class Cash extends BaseController
         $expenseModel = new CashExpenseModel();
         $data = [
             'tanggal' => $tanggal,
+            'kategori' => $kategori,
             'nominal' => $nominal,
             'keterangan' => $keterangan,
             'penerima' => $penerima,
@@ -559,7 +571,9 @@ class Cash extends BaseController
         ];
 
         try {
-            $expenseModel->simpanPengeluaran($data);
+            if ($expenseModel->simpanPengeluaran($data) === false) {
+                throw new \Exception('Data pengeluaran gagal divalidasi.');
+            }
 
             return $this->response->setJSON([
                 'status' => 'success',
@@ -642,6 +656,17 @@ class Cash extends BaseController
         $keterangan = trim($request['keterangan'] ?? '');
         $penerima   = trim($request['penerima'] ?? '');
         $tanggal    = $request['tanggal'] ?? date('Y-m-d H:i:s');
+        $kategori   = null;
+
+        if (array_key_exists('kategori', $request) && $request['kategori'] !== null) {
+            $kategori = trim((string) $request['kategori']);
+            if (!in_array($kategori, CashExpenseModel::KATEGORI_KELUAR, true)) {
+                return $this->response->setJSON([
+                    'status'  => 'error',
+                    'message' => 'Kategori pengeluaran tidak valid.'
+                ]);
+            }
+        }
 
         // Validasi nominal
         if ($nominal <= 0) {
@@ -681,12 +706,17 @@ class Cash extends BaseController
 
         try {
 
-            $expenseModel->updatePengeluaran($id, [
+            $payloadUpdate = [
                 'tanggal'    => $tanggal,
                 'nominal'    => $nominal,
                 'keterangan' => $keterangan,
                 'penerima'   => $penerima,
-            ], $userId);
+            ];
+            if ($kategori !== null) {
+                $payloadUpdate['kategori'] = $kategori;
+            }
+
+            $expenseModel->updatePengeluaran($id, $payloadUpdate, $userId);
 
             return $this->response->setJSON([
                 'status'  => 'success',
