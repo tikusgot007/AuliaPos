@@ -532,10 +532,11 @@ final class InboxBuatPesananTest extends CIUnitTestCase
         $this->assertStringEndsWith('/kasir', $url['path']);
 
         parse_str($url['query'], $q);
-        $this->assertSame(['pelanggan_id', 'pelanggan_nama', 'pelanggan_telp', 'pelanggan_diskon', 'dari_inbox'], array_keys($q));
+        $this->assertSame(['pelanggan_id', 'pelanggan_nama', 'pelanggan_telp', 'pelanggan_diskon', 'dari_inbox', 'atas_nama'], array_keys($q));
         $this->assertSame((string) $pelangganId, $q['pelanggan_id']);
         $this->assertSame('TOKO A&B "JAYA" #1 7890', $q['pelanggan_nama']);
         $this->assertSame('1', $q['dari_inbox']);
+        $this->assertSame('Budi', $q['atas_nama']);
         $this->assertSame('081234567890', $q['pelanggan_telp']);
         $this->assertEquals(10, $q['pelanggan_diskon']);
     }
