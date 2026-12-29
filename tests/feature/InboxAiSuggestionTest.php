@@ -155,6 +155,17 @@ final class InboxAiSuggestionTest extends CIUnitTestCase
         $this->aiMenjawab(['balasan' => ['text' => 'Draft kedua']]);
         $this->minta($id)->assertOK();
 
+        $cached = $this->aktif($id);
+        $this->assertCount(1, $cached);
+        $this->assertSame('Baik kak, 10 lembar 4R ya', $cached[0]['text'], 'tanpa pesan baru tetap pakai cache');
+        $this->assertSame(0, $this->inbox->table('mara_suggestions')->where('status', 'superseded')->countAllResults());
+
+        // Simulate a newer incoming message so the token-saving cache invalidates.
+        $this->inbox->table('conversations')->where('id', $id)->update([
+            'last_message_at' => date('Y-m-d H:i:s', time() + 5),
+        ]);
+        $this->minta($id)->assertOK();
+
         $aktif = $this->aktif($id);
         $this->assertCount(1, $aktif);
         $this->assertSame('Draft kedua', $aktif[0]['text']);
