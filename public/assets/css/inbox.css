@@ -865,11 +865,65 @@
     font-size: 0.85rem;
 }
 
+.inbox-lightbox-body {
+    position: relative;
+    min-height: 200px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
 .inbox-lightbox-img {
     max-width: 100%;
     max-height: 75vh;
     display: block;
     margin: 0 auto;
+}
+
+.inbox-lightbox-img[hidden],
+.inbox-lightbox-nav[hidden],
+.inbox-lightbox-status[hidden] {
+    display: none;
+}
+
+.inbox-lightbox-status {
+    padding: 40px 16px;
+    text-align: center;
+}
+
+.inbox-lightbox-nav {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 2;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.55);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.inbox-lightbox-nav:hover:not(:disabled) {
+    background: rgba(0, 0, 0, 0.78);
+}
+
+.inbox-lightbox-nav:disabled {
+    opacity: 0.3;
+    cursor: default;
+}
+
+.inbox-lightbox-prev {
+    left: 12px;
+}
+
+.inbox-lightbox-next {
+    right: 12px;
 }
 
 .inbox-media-unavailable {
@@ -879,6 +933,161 @@
     color: #999;
     font-size: 0.8rem;
     font-style: italic;
+}
+
+/* Kartu Album WhatsApp: mengelompokkan beberapa foto ber-album_id sama */
+.inbox-bubble-album {
+    max-width: min(72%, 380px);
+}
+
+.inbox-album-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 6px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: rgba(25, 135, 84, 0.12);
+    color: #146c43;
+    font-size: 0.72rem;
+    font-weight: 600;
+}
+
+.inbox-album-grid {
+    display: grid;
+    gap: 4px;
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.inbox-album-grid-1 {
+    grid-template-columns: 1fr;
+}
+
+.inbox-album-grid-2 {
+    grid-template-columns: repeat(2, 1fr);
+}
+
+.inbox-album-grid-3 {
+    grid-template-columns: repeat(3, 1fr);
+}
+
+.inbox-album-tile {
+    position: relative;
+    aspect-ratio: 1 / 1;
+    overflow: hidden;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.05);
+}
+
+.inbox-album-tile-doc {
+    grid-column: 1 / -1;
+    aspect-ratio: auto;
+    overflow: visible;
+    background: transparent;
+}
+
+.inbox-album-tile-balas {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    z-index: 4;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font-size: 0.72rem;
+    cursor: pointer;
+}
+
+.inbox-album-tile:hover .inbox-album-tile-balas,
+.inbox-album-tile:focus-within .inbox-album-tile-balas {
+    display: flex;
+}
+
+.inbox-album-tile-balas:hover {
+    background: rgba(0, 0, 0, 0.8);
+}
+
+.inbox-album-tile .inbox-media-wrap {
+    width: 100%;
+    height: 100%;
+}
+
+.inbox-album-tile .inbox-media-image {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    object-fit: cover;
+    border-radius: 4px;
+}
+
+.inbox-album-tile .inbox-media-unavailable {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 6px;
+    font-size: 0.7rem;
+}
+
+.inbox-album-tile-pilih {
+    outline: 2px dashed rgba(25, 135, 84, 0.45);
+    outline-offset: -2px;
+}
+
+.inbox-album-pilih {
+    position: absolute;
+    top: 5px;
+    left: 5px;
+    z-index: 4;
+    margin: 0;
+    padding: 1px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.9);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.inbox-album-pilih input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    cursor: pointer;
+    accent-color: #198754;
+}
+
+.inbox-album-tile-num {
+    position: absolute;
+    bottom: 4px;
+    left: 4px;
+    z-index: 3;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: rgba(0, 0, 0, 0.65);
+    color: #fff;
+    font-size: 0.68rem;
+    font-weight: 600;
+    line-height: 18px;
+    text-align: center;
+}
+
+.inbox-album-caption {
+    margin-top: 6px;
+    padding-top: 4px;
+    border-top: 1px solid rgba(0, 0, 0, 0.06);
+    font-size: 0.875rem;
+    line-height: 1.35;
 }
 
 /* TODO-F7: teks pesan yang SUDAH TIDAK UPDATE -- pesan ASLI yang kemudian

@@ -1092,16 +1092,18 @@ class Inbox extends BaseController
 
             if ($binary !== null) {
                 if ($this->request->getHeaderLine('If-None-Match') === $etag) {
-                    return $this->response->setStatusCode(304)->setCache($cacheOptions);
+                    return $this->terapkanCacheMedia($this->response->setStatusCode(304), $cacheOptions);
                 }
 
-                return $this->response
-                    ->setStatusCode(200)
-                    ->setContentType($message['media_mime_type'] ?: 'application/octet-stream')
-                    ->setHeader('Content-Disposition', $this->headerUnduhMedia($message, $messageId))
-                    ->setHeader('X-Content-Type-Options', 'nosniff')
-                    ->setCache($cacheOptions)
-                    ->setBody($binary);
+                return $this->terapkanCacheMedia(
+                    $this->response
+                        ->setStatusCode(200)
+                        ->setContentType($message['media_mime_type'] ?: 'application/octet-stream')
+                        ->setHeader('Content-Disposition', $this->headerUnduhMedia($message, $messageId))
+                        ->setHeader('X-Content-Type-Options', 'nosniff')
+                        ->setBody($binary),
+                    $cacheOptions
+                );
             }
             // $binary === null: file HARUSNYA ada (filename tercatat)
             // tapi tidak terbaca -- HDD eksternal sedang tercabut.
@@ -1130,9 +1132,7 @@ class Inbox extends BaseController
         // Inbox (setiap 4 detik, me-render ulang SELURUH thread) memicu
         // Gateway download+decrypt ulang media yang sudah pernah diambil.
         if ($this->request->getHeaderLine('If-None-Match') === $etag) {
-            return $this->response
-                ->setStatusCode(304)
-                ->setCache($cacheOptions);
+            return $this->terapkanCacheMedia($this->response->setStatusCode(304), $cacheOptions);
         }
 
         $mediaRef = json_decode($message['media_metadata'], true);
@@ -1178,13 +1178,42 @@ class Inbox extends BaseController
             ]);
         }
 
-        return $this->response
-            ->setStatusCode(200)
-            ->setContentType($message['media_mime_type'] ?: 'application/octet-stream')
-            ->setHeader('Content-Disposition', $this->headerUnduhMedia($message, $messageId))
-            ->setHeader('X-Content-Type-Options', 'nosniff')
+        return $this->terapkanCacheMedia(
+            $this->response
+                ->setStatusCode(200)
+                ->setContentType($message['media_mime_type'] ?: 'application/octet-stream')
+                ->setHeader('Content-Disposition', $this->headerUnduhMedia($message, $messageId))
+                ->setHeader('X-Content-Type-Options', 'nosniff')
+                ->setBody($result['binary']),
+            $cacheOptions
+        );
+    }
+
+    /**
+     * Terapkan header cache immutable untuk respons media Inbox.
+     *
+     * PHP session_start() otomatis menyisipkan `Pragma: no-cache` dan
+     * `Expires: Thu, 19 Nov 1981 08:52:00 GMT` sehingga browser tetap
+     * memvalidasi ulang (304) walau sudah diberi `Cache-Control: immutable`.
+     *
+     * @param \CodeIgniter\HTTP\ResponseInterface $response
+     * @param array<int|string, mixed>            $cacheOptions
+     *
+     * @return \CodeIgniter\HTTP\ResponseInterface
+     */
+    private function terapkanCacheMedia($response, array $cacheOptions)
+    {
+        if (!headers_sent()) {
+            header_remove('Pragma');
+            header_remove('Expires');
+        }
+
+        $maxAge = isset($cacheOptions['max-age']) ? (int) $cacheOptions['max-age'] : 604800;
+
+        return $response
             ->setCache($cacheOptions)
-            ->setBody($result['binary']);
+            ->removeHeader('Pragma')
+            ->setHeader('Expires', gmdate('D, d M Y H:i:s', time() + $maxAge) . ' GMT');
     }
 
     /**

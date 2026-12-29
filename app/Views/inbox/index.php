@@ -643,13 +643,23 @@
         <div class="modal-content">
             <div class="modal-header py-2">
                 <span class="modal-title small text-muted inbox-lightbox-nama"></span>
+                <span class="small text-muted ms-2 inbox-lightbox-posisi" hidden></span>
                 <button type="button" class="btn btn-success btn-sm ms-auto me-2" onclick="unduhDariLightbox(this)">
                     <i class="fas fa-download"></i> Unduh
                 </button>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Tutup"></button>
             </div>
-            <div class="modal-body">
+            <div class="modal-body inbox-lightbox-body">
+                <button type="button" class="inbox-lightbox-nav inbox-lightbox-prev" aria-label="Foto sebelumnya" onclick="navigasiLightbox(-1)" hidden>
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div class="inbox-lightbox-status text-muted small" hidden>
+                    <i class="fas fa-spinner fa-spin me-1"></i> Memuat gambar...
+                </div>
                 <img class="inbox-lightbox-img" alt="Gambar">
+                <button type="button" class="inbox-lightbox-nav inbox-lightbox-next" aria-label="Foto berikutnya" onclick="navigasiLightbox(1)" hidden>
+                    <i class="fas fa-chevron-right"></i>
+                </button>
             </div>
         </div>
     </div>
@@ -687,7 +697,7 @@
         apiUrl: <?= json_encode(base_url('/inbox/api/balasan-template')) ?>
     };
 </script>
-<script src="<?= base_url('assets/js/inbox-thread.js') ?>"></script>
+<script src="<?= base_url('assets/js/inbox-thread.js') ?>?v=<?= filemtime(FCPATH . 'assets/js/inbox-thread.js') ?>"></script>
 <script src="<?= base_url('assets/js/inbox-template.js') ?>"></script>
 <script>
     window.INBOX_PAGE_CONFIG = {

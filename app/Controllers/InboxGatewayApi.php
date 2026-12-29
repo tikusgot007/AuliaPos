@@ -281,6 +281,31 @@ class InboxGatewayApi extends BaseController
 
                 $extraColumns['extra_json'] = json_encode(['kind' => 'contact', 'contacts' => $clean]);
             }
+        } elseif (in_array($messageType, ['image', 'video', 'document', 'unsupported'], true)) {
+            // Metadata album opsional: fail-open (bila kosong/tidak valid, abaikan
+            // supaya pesan media pelanggan tidak pernah tertolak 400).
+            // 'unsupported' ikut diizinkan agar item album yang gagal diunduh /
+            // melebihi batas ukuran tetap berada di dalam kartu album aslinya.
+            $extra = $payload['extra'] ?? null;
+            if (is_array($extra) && ($extra['kind'] ?? null) === 'album_item') {
+                $albumIdRaw = $extra['album_id'] ?? null;
+                $albumId    = is_string($albumIdRaw) ? trim($albumIdRaw) : '';
+
+                if ($albumId !== '' && preg_match('/^[A-Za-z0-9._:-]{1,128}$/', $albumId) === 1) {
+                    $albumMeta = [
+                        'kind'     => 'album_item',
+                        'album_id' => $albumId,
+                    ];
+                    $expectedRaw = $extra['expected_count'] ?? null;
+                    if (is_int($expectedRaw) || (is_string($expectedRaw) && ctype_digit($expectedRaw))) {
+                        $expectedCount = (int) $expectedRaw;
+                        if ($expectedCount >= 1 && $expectedCount <= 200) {
+                            $albumMeta['expected_count'] = $expectedCount;
+                        }
+                    }
+                    $extraColumns['extra_json'] = json_encode($albumMeta);
+                }
+            }
         }
 
         $messageTimestamp = $this->parseTimestamp($payload['message_timestamp']);
