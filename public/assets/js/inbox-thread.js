@@ -314,19 +314,131 @@ function unduhTerpilih() {
 
 // ---- lightbox gambar -------------------------------------------------
 let lightboxIdAktif = null;
+let lightboxDaftarId = [];
+let lightboxToken = 0;
+
+function daftarIdGambarThread() {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return [];
+    const seen = new Set();
+    const ids = [];
+    document.querySelectorAll('#threadMessages img.inbox-media-image').forEach(function(img) {
+        const pemilik = img.closest('.inbox-album-tile[data-id], .inbox-bubble[data-id]');
+        if (!pemilik) return;
+        const val = Number(pemilik.getAttribute('data-id'));
+        if (Number.isInteger(val) && val > 0 && !seen.has(val)) {
+            seen.add(val);
+            ids.push(val);
+        }
+    });
+    return ids.length > 1 ? ids : [];
+}
+
+function perbaruiKontrolLightbox(modalEl) {
+    const prevBtn = modalEl.querySelector('.inbox-lightbox-prev');
+    const nextBtn = modalEl.querySelector('.inbox-lightbox-next');
+    const posisi = modalEl.querySelector('.inbox-lightbox-posisi');
+    const idx = lightboxDaftarId.indexOf(Number(lightboxIdAktif));
+    const adaNav = lightboxDaftarId.length > 1 && idx >= 0;
+
+    if (prevBtn) {
+        prevBtn.hidden = !adaNav;
+        prevBtn.disabled = !adaNav || idx <= 0;
+    }
+    if (nextBtn) {
+        nextBtn.hidden = !adaNav;
+        nextBtn.disabled = !adaNav || idx >= lightboxDaftarId.length - 1;
+    }
+    if (posisi) {
+        posisi.hidden = !adaNav;
+        posisi.textContent = adaNav ? ('(' + (idx + 1) + ' / ' + lightboxDaftarId.length + ')') : '';
+    }
+}
+
+function setStatusLightbox(statusEl, mode) {
+    if (!statusEl) return;
+    if (mode === 'loading') {
+        statusEl.hidden = false;
+        statusEl.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i> Memuat gambar...';
+    } else if (mode === 'error') {
+        statusEl.hidden = false;
+        statusEl.innerHTML = '<i class="fas fa-exclamation-triangle me-1"></i> Gambar gagal dimuat.';
+    } else {
+        statusEl.hidden = true;
+    }
+}
+
+function tampilkanMediaLightbox(modalEl, m) {
+    const img = modalEl.querySelector('.inbox-lightbox-img');
+    const nama = modalEl.querySelector('.inbox-lightbox-nama');
+    const status = modalEl.querySelector('.inbox-lightbox-status');
+    const url = threadConfig.mediaBaseUrl + m.id;
+    const token = ++lightboxToken;
+
+    lightboxIdAktif = m.id;
+    if (nama) nama.textContent = m.media_filename || ('media-' + m.id);
+    perbaruiKontrolLightbox(modalEl);
+
+    if (!img) return;
+    img.onload = function() {
+        if (token !== lightboxToken) return;
+        img.hidden = false;
+        setStatusLightbox(status, 'hidden');
+    };
+    img.onerror = function() {
+        if (token !== lightboxToken) return;
+        img.hidden = true;
+        setStatusLightbox(status, 'error');
+    };
+
+    // Kosongkan gambar sebelumnya dan tampilkan status memuat sampai selesai.
+    img.hidden = true;
+    img.removeAttribute('src');
+    setStatusLightbox(status, 'loading');
+    img.src = url;
+
+    // Jika sudah ada di cache browser, event onload bisa terlewat; cek langsung.
+    if (img.complete && img.naturalWidth > 0) {
+        img.hidden = false;
+        setStatusLightbox(status, 'hidden');
+    }
+}
 
 function bukaLightbox(id) {
     const m = pesanCached[id];
     const modalEl = document.getElementById('lightboxMedia');
     if (!m || !modalEl) return;
 
-    lightboxIdAktif = m.id;
-    const img = modalEl.querySelector('.inbox-lightbox-img');
-    const nama = modalEl.querySelector('.inbox-lightbox-nama');
-    img.src = threadConfig.mediaBaseUrl + m.id;
-    if (nama) nama.textContent = m.media_filename || ('media-' + m.id);
+    lightboxDaftarId = daftarIdGambarThread();
+    tampilkanMediaLightbox(modalEl, m);
 
     bootstrap.Modal.getOrCreateInstance(modalEl).show();
+}
+
+function navigasiLightbox(delta) {
+    if (lightboxDaftarId.length < 2) return;
+    const idx = lightboxDaftarId.indexOf(Number(lightboxIdAktif));
+    if (idx < 0) return;
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= lightboxDaftarId.length) return;
+    const nextId = lightboxDaftarId[targetIdx];
+    const m = pesanCached[nextId];
+    const modalEl = document.getElementById('lightboxMedia');
+    if (!m || !modalEl) return;
+    tampilkanMediaLightbox(modalEl, m);
+}
+
+if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('keydown', function(ev) {
+        const modalEl = document.getElementById('lightboxMedia');
+        if (!modalEl || !modalEl.classList.contains('show')) return;
+        if (ev.key === 'ArrowLeft') {
+            ev.preventDefault();
+            navigasiLightbox(-1);
+        } else if (ev.key === 'ArrowRight') {
+            ev.preventDefault();
+            navigasiLightbox(1);
+        }
+    });
 }
 
 function unduhDariLightbox(tombol) {
@@ -1337,16 +1449,129 @@ function htmlTombolMuatLama(memuat) {
         '</button></div>';
 }
 
+function albumInfoDariPesan(m) {
+    if (!m || isHandoffTimelineItem(m)) return null;
+    if (m.is_internal === true || m.is_internal === 1 || m.is_internal === '1') return null;
+    if (m.message_type !== 'image' && m.message_type !== 'video' && m.message_type !== 'document' && m.message_type !== 'unsupported') return null;
+
+    const extra = parseExtraJson(m);
+    if (!extra || extra.kind !== 'album_item') return null;
+    const albumId = typeof extra.album_id === 'string' ? extra.album_id.trim() : '';
+    if (!albumId) return null;
+
+    const exp = Number(extra.expected_count);
+    const expectedCount = Number.isInteger(exp) && exp >= 1 && exp <= 200 ? exp : null;
+
+    return { albumId: albumId, expectedCount: expectedCount };
+}
+
+function renderAlbumBubbleHtml(group, expectedCount, albumId) {
+    const first = group[0];
+    const last = group[group.length - 1];
+    const arah = first.direction === 'outgoing' ? 'outgoing' : 'incoming';
+    const senderLabel = first.sender_name
+        ? '<div class="bubble-sender">' + escapeHtmlInbox(first.sender_name) + '</div>'
+        : '';
+    const forwarded = group.some(function(m) { return m.is_forwarded === true || m.is_forwarded === 1 || m.is_forwarded === '1'; });
+    const forwardedLabel = forwarded ? renderLabelDiteruskan({ is_forwarded: true }) : '';
+    const editedTarget = group.find(function(m) { return m.is_edited === true || m.is_edited === 1 || m.is_edited === '1'; });
+    const editedLabel = editedTarget ? renderLabelDiedit(editedTarget) : '';
+    const tanpaKutipan = group.some(function(m) { return pesanTerkirimTanpaKutipan.has(m.id); })
+        ? '<div class="penanda-tanpa-kutipan"><i class="fas fa-exclamation-triangle"></i> Terkirim tanpa kutipan</div>'
+        : '';
+
+    const adaNonFoto = group.some(function(m) { return m.message_type !== 'image'; });
+    const unit = adaNonFoto ? 'item' : 'foto';
+    const countLabel = (expectedCount && group.length < expectedCount)
+        ? ('Album · ' + group.length + '/' + expectedCount + ' ' + unit)
+        : ('Album · ' + group.length + ' ' + unit);
+
+    const captions = [];
+    group.forEach(function(m, idx) {
+        const isRevoked = m.is_revoked === true || m.is_revoked === 1 || m.is_revoked === '1';
+        if (isRevoked || m.message_type === 'unsupported') return;
+        const txt = String(m.text || '').trim();
+        if (txt !== '') captions.push({ idx: idx + 1, text: txt });
+    });
+    const multiCaption = captions.length > 1;
+    const gridClass = group.length >= 5
+        ? 'inbox-album-grid-3'
+        : (group.length === 1 ? 'inbox-album-grid-1' : 'inbox-album-grid-2');
+
+    const quoteKeys = new Set();
+    const quotesHtml = group.map(function(m) {
+        if (!adaKutipan(m)) return '';
+        const qk = m.quoted_wa_message_id || ('id:' + m.id);
+        if (quoteKeys.has(qk)) return '';
+        quoteKeys.add(qk);
+        return renderKotakKutipan(m);
+    }).join('');
+
+    const tiles = group.map(function(m, idx) {
+        const isRevoked = m.is_revoked === true || m.is_revoked === 1 || m.is_revoked === '1';
+        const bisaDipilih = !isRevoked && pesanBisaDipilih(m);
+        const isDoc = !isRevoked && m.message_type === 'document';
+        const kotakPilih = bisaDipilih
+            ? '<label class="inbox-album-pilih" title="Pilih untuk diunduh"><input type="checkbox" aria-label="Pilih untuk diunduh" onchange="alihkanPilihan(' + m.id + ', this.checked)"' +
+              (pilihanUnduh.has(String(m.id)) ? ' checked' : '') + '></label>'
+            : '';
+        const tombolBalasTile = (!modePilih && !isRevoked && aksiPesanTersedia(m))
+            ? '<button type="button" class="inbox-album-tile-balas" title="Balas item ini" aria-label="Balas item ini" onclick="event.stopPropagation(); pilihKutipan(' + m.id + ')">' +
+              '<i class="fas fa-reply"></i></button>'
+            : '';
+        const nomorBadge = multiCaption
+            ? '<span class="inbox-album-tile-num">' + (idx + 1) + '</span>'
+            : '';
+        const kontenMedia = renderIsiPesan(
+            m.message_type === 'unsupported' ? m : Object.assign({}, m, { text: '' })
+        );
+        return '<div class="inbox-album-tile' + (bisaDipilih ? ' inbox-album-tile-pilih' : '') + (isDoc ? ' inbox-album-tile-doc' : '') + '" data-id="' + escapeHtmlInbox(m.id) + '">' +
+            kotakPilih +
+            tombolBalasTile +
+            nomorBadge +
+            kontenMedia +
+            '</div>';
+    }).join('');
+
+    let captionHtml = '';
+    if (captions.length === 1) {
+        captionHtml = '<div class="inbox-album-caption">' + formatTeksWa(captions[0].text) + '</div>';
+    } else if (captions.length > 1) {
+        captionHtml = '<div class="inbox-album-caption">' + captions.map(function(c) {
+            return '<div><strong>#' + c.idx + ':</strong> ' + formatTeksWa(c.text) + '</div>';
+        }).join('') + '</div>';
+    }
+
+    const aksiTarget = group.find(aksiPesanTersedia) || null;
+    const key = 'album:' + albumId + ':' + first.id;
+
+    return '<div class="inbox-bubble ' + arah + ' inbox-bubble-album" data-id="' + escapeHtmlInbox(key) + '" data-album-id="' + escapeHtmlInbox(albumId) + '">' +
+        senderLabel +
+        forwardedLabel +
+        editedLabel +
+        '<div class="inbox-album-badge"><i class="fas fa-images"></i> ' + escapeHtmlInbox(countLabel) + '</div>' +
+        quotesHtml +
+        '<div class="inbox-album-grid ' + gridClass + '">' + tiles + '</div>' +
+        captionHtml +
+        tanpaKutipan +
+        (aksiTarget ? renderAksiPesan(aksiTarget) : '') +
+        '<div class="bubble-meta">' + renderCentangKirim(last) + formatWaktuInbox(last.message_timestamp) + '</div>' +
+        '</div>';
+}
+
 /* Daftar item thread urut tampil (fungsi murni): tombol "Muat pesan lama"
    bila masih ada riwayat, pemisah tanggal (kapsul) sebelum pesan pertama
-   tiap hari, dan bubble pesan. Pemisah bukan pesan: tidak masuk pesanCached. */
+   tiap hari, dan bubble pesan. Item album berurutan (same album_id, hari,
+   arah) digabung menjadi satu kartu grid. Pemisah bukan pesan. */
 function susunItemThread(messages, opsi) {
     const items = [];
     let hariTerakhir = '';
 
     if (opsi.olderHasMore) items.push({ key: 'muat-lama', html: htmlTombolMuatLama(opsi.memuatLama) });
 
-    messages.forEach(function(m) {
+    let i = 0;
+    while (i < messages.length) {
+        const m = messages[i];
         const hari = kunciHari(m.message_timestamp);
 
         if (hari && hari !== hariTerakhir) {
@@ -1354,11 +1579,40 @@ function susunItemThread(messages, opsi) {
             hariTerakhir = hari;
         }
 
+        const album = albumInfoDariPesan(m);
+        if (album) {
+            const group = [m];
+            let expectedCount = album.expectedCount;
+            let j = i + 1;
+
+            while (j < messages.length) {
+                const next = messages[j];
+                const nextAlbum = albumInfoDariPesan(next);
+                const nextHari = kunciHari(next.message_timestamp);
+                if (!nextAlbum || nextAlbum.albumId !== album.albumId || next.direction !== m.direction || nextHari !== hari) {
+                    break;
+                }
+                if (!expectedCount && nextAlbum.expectedCount) expectedCount = nextAlbum.expectedCount;
+                group.push(next);
+                j += 1;
+            }
+
+            if (group.length >= 2 || (expectedCount && expectedCount > 1)) {
+                items.push({
+                    key: 'album:' + album.albumId + ':' + group[0].id,
+                    html: renderAlbumBubbleHtml(group, expectedCount, album.albumId)
+                });
+                i = j;
+                continue;
+            }
+        }
+
         items.push({
             key: timelineKey(m),
             html: isHandoffTimelineItem(m) ? renderHandoffTimelineHtml(m) : renderBubbleHtml(m)
         });
-    });
+        i += 1;
+    }
 
     return items;
 }
@@ -1657,6 +1911,15 @@ function cariDanLoncat(waId, halaman) {
             entri.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
             sorotBubble(entri.el);
             return Promise.resolve(true);
+        }
+        if (typeof document.querySelector === 'function') {
+            const tile = document.querySelector('#threadMessages .inbox-album-tile[data-id="' + String(sumber.id) + '"]');
+            if (tile) {
+                tile.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                const kartu = tile.closest ? (tile.closest('.inbox-bubble-album') || tile) : tile;
+                sorotBubble(kartu);
+                return Promise.resolve(true);
+            }
         }
     }
 

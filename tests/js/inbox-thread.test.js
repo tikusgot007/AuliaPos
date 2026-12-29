@@ -1025,3 +1025,211 @@ test('DL-8: unduhMedia requests ?unduh=1, saves with the server file name, and n
     assert.equal(mati.kategori, 'sementara');
     assert.equal(toasts.length, 1, 'senyap suppresses the toast');
 });
+
+// ---- album grouping (Option A: extra_json album_item) -------------------
+const albumExtra = (albumId, expectedCount) => JSON.stringify(
+    expectedCount ? { kind: 'album_item', album_id: albumId, expected_count: expectedCount } : { kind: 'album_item', album_id: albumId }
+);
+
+test('ALB-1: 5 consecutive album photos with caption on photo 1 render as one grid card with shared caption', () => {
+    const t = loadThread();
+    const list = [
+        msg(1, { message_type: 'image', text: 'Print ukuran 10R', extra_json: albumExtra('ALB-A', 5), message_timestamp: '2026-12-28 20:26:38' }),
+        msg(2, { message_type: 'image', text: '', extra_json: albumExtra('ALB-A', 5), message_timestamp: '2026-12-28 20:26:38' }),
+        msg(3, { message_type: 'image', text: '', extra_json: albumExtra('ALB-A', 5), message_timestamp: '2026-12-28 20:26:39' }),
+        msg(4, { message_type: 'image', text: '', extra_json: albumExtra('ALB-A', 5), message_timestamp: '2026-12-28 20:26:39' }),
+        msg(5, { message_type: 'image', text: '', extra_json: albumExtra('ALB-A', 5), message_timestamp: '2026-12-28 20:26:40' }),
+    ];
+    poll(t, list, true);
+    const bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 1, 'all 5 photos collapse into one card');
+    assert.match(bubbles[0].html, /inbox-bubble-album/);
+    assert.match(bubbles[0].html, /inbox-album-grid-3/);
+    assert.match(bubbles[0].html, /Album · 5 foto/);
+    assert.equal((bubbles[0].html.match(/Print ukuran 10R/g) || []).length, 1, 'caption shown once below grid');
+    assert.equal(bubbles[0].html.includes('inbox-album-tile-num'), false, 'no tile numbers when only one caption');
+    assert.equal((bubbles[0].html.match(/data-id="[1-5]"/g) || []).length, 5, 'every photo keeps its own tile data-id');
+});
+
+test('ALB-2: non-album photo sent right after album stays a separate bubble', () => {
+    const t = loadThread();
+    const list = [
+        msg(10, { message_type: 'image', text: 'Print ukuran 10R', extra_json: albumExtra('ALB-B', 2), message_timestamp: '2026-12-28 20:26:38' }),
+        msg(11, { message_type: 'image', text: '', extra_json: albumExtra('ALB-B', 2), message_timestamp: '2026-12-28 20:26:39' }),
+        msg(12, { message_type: 'image', text: 'Foto Copi ukuran 4R', extra_json: null, message_timestamp: '2026-12-28 20:26:41' }),
+    ];
+    poll(t, list, true);
+    const bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 2);
+    assert.match(bubbles[0].html, /Album · 2 foto/);
+    assert.match(bubbles[0].html, /inbox-album-grid-2/);
+    assert.match(bubbles[0].html, /Print ukuran 10R/);
+    assert.equal(bubbles[0].html.includes('Foto Copi ukuran 4R'), false);
+    assert.equal(bubbles[1].dataset.id, '12');
+    assert.match(bubbles[1].html, /Foto Copi ukuran 4R/);
+});
+
+test('ALB-3: partial album arrival displays progress count (e.g. 2/5 and 1/4)', () => {
+    const t = loadThread();
+    poll(t, [
+        msg(20, { message_type: 'image', text: '', extra_json: albumExtra('ALB-C', 4), message_timestamp: '2026-12-28 10:00:00' }),
+    ], true);
+    let bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 1);
+    assert.match(bubbles[0].html, /Album · 1\/4 foto/);
+
+    poll(t, [
+        msg(20, { message_type: 'image', text: '', extra_json: albumExtra('ALB-C', 4), message_timestamp: '2026-12-28 10:00:00' }),
+        msg(21, { message_type: 'image', text: '', extra_json: albumExtra('ALB-C', 4), message_timestamp: '2026-12-28 10:00:01' }),
+    ]);
+    bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 1);
+    assert.match(bubbles[0].html, /Album · 2\/4 foto/);
+});
+
+test('ALB-4: multiple distinct captions in same album are numbered per tile', () => {
+    const t = loadThread();
+    poll(t, [
+        msg(30, { message_type: 'image', text: 'Ukuran 10R', extra_json: albumExtra('ALB-D'), message_timestamp: '2026-12-28 11:00:00' }),
+        msg(31, { message_type: 'image', text: '', extra_json: albumExtra('ALB-D'), message_timestamp: '2026-12-28 11:00:01' }),
+        msg(32, { message_type: 'image', text: 'Ukuran 5R', extra_json: albumExtra('ALB-D'), message_timestamp: '2026-12-28 11:00:01' }),
+    ], true);
+    const bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 1);
+    assert.match(bubbles[0].html, /inbox-album-tile-num">1</);
+    assert.match(bubbles[0].html, /inbox-album-tile-num">3</);
+    assert.match(bubbles[0].html, /<strong>#1:<\/strong> Ukuran 10R/);
+    assert.match(bubbles[0].html, /<strong>#3:<\/strong> Ukuran 5R/);
+});
+
+test('ALB-5: forwarded album shows single label and select mode keeps per-photo checkboxes & cache', () => {
+    const t = loadThread();
+    poll(t, [
+        msg(40, { message_type: 'image', text: 'Aca', is_forwarded: true, extra_json: albumExtra('ALB-E'), message_timestamp: '2026-12-28 12:00:00' }),
+        msg(41, { message_type: 'image', text: '', is_forwarded: true, extra_json: albumExtra('ALB-E'), message_timestamp: '2026-12-28 12:00:01' }),
+    ], true);
+    let html = t.container.children.filter((c) => c.dataset.id !== undefined)[0].html;
+    assert.equal((html.match(/Diteruskan/g) || []).length, 1);
+
+    t.run('modePilih = true; gambarUlangThread();');
+    html = t.container.children.filter((c) => c.dataset.id !== undefined)[0].html;
+    assert.equal((html.match(/alihkanPilihan\(4[01], this\.checked\)/g) || []).length, 2);
+    assert.equal(t.get('Boolean(pesanCached[40] && pesanCached[41])'), true);
+});
+
+test('ALB-6: single album item without expected_count renders as a normal bubble', () => {
+    const t = loadThread();
+    poll(t, [
+        msg(50, { message_type: 'image', text: 'sendiri', extra_json: albumExtra('ALB-F'), message_timestamp: '2026-12-28 13:00:00' }),
+    ], true);
+    const bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 1);
+    assert.equal(bubbles[0].dataset.id, '50');
+    assert.equal(bubbles[0].html.includes('inbox-bubble-album'), false);
+});
+
+test('ALB-7: album card keeps dropdown actions, per-tile reply button, and non-first quotes', () => {
+    const t = loadThread();
+    poll(t, [
+        msg(60, { message_type: 'image', text: 'Order A', extra_json: albumExtra('ALB-G', 2), message_timestamp: '2026-12-28 14:00:00' }),
+        msg(61, {
+            message_type: 'image',
+            text: '',
+            extra_json: albumExtra('ALB-G', 2),
+            quoted_wa_message_id: 'Q-1',
+            quoted_sender_label: 'Kasir',
+            quoted_snippet: 'Kirim fotonya ya',
+            message_timestamp: '2026-12-28 14:00:01',
+        }),
+    ], true);
+    const html = t.container.children.filter((c) => c.dataset.id !== undefined)[0].html;
+    assert.match(html, /bubble-aksi/, 'card-level action dropdown must exist');
+    assert.match(html, /bukaPemilihTeruskan\(60\)/, 'card action dropdown includes forward');
+    assert.equal((html.match(/inbox-album-tile-balas/g) || []).length, 2, 'each photo tile has quick reply button');
+    assert.match(html, /pilihKutipan\(61\)/, 'per-tile reply targets photo 61');
+    assert.match(html, /Kirim fotonya ya/, 'quote on second photo must not be dropped');
+});
+
+test('ALB-8: partial 1-item album uses 1-column grid and revoked/unsupported items stay inside card', () => {
+    const t = loadThread();
+    poll(t, [
+        msg(70, { message_type: 'image', text: 'satu', extra_json: albumExtra('ALB-H', 4), message_timestamp: '2026-12-28 15:00:00' }),
+    ], true);
+    let html = t.container.children.filter((c) => c.dataset.id !== undefined)[0].html;
+    assert.match(html, /inbox-album-grid-1/, 'single partial item avoids half-empty 2-column row');
+
+    poll(t, [
+        msg(71, { message_type: 'image', text: 'Cetak 4R', extra_json: albumExtra('ALB-I', 3), message_timestamp: '2026-12-28 15:05:00' }),
+        msg(72, { message_type: 'unsupported', text: 'Customer mengirim berkas — gagal diambil, cek WhatsApp Web.', extra_json: albumExtra('ALB-I', 3), message_timestamp: '2026-12-28 15:05:01' }),
+        msg(73, { message_type: 'image', text: '', extra_json: albumExtra('ALB-I', 3), message_timestamp: '2026-12-28 15:05:02' }),
+    ], true);
+    let bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 1, 'unsupported item in middle must not split album');
+    assert.match(bubbles[0].html, /gagal diambil, cek WhatsApp Web\./, 'unsupported placeholder text preserved');
+    assert.equal((bubbles[0].html.match(/Cetak 4R/g) || []).length, 1, 'only real media caption shown once');
+    assert.match(bubbles[0].html, /Album · 3 item/, 'mixed unit reads item');
+
+    poll(t, [
+        msg(81, { message_type: 'image', text: 'Awal', extra_json: albumExtra('ALB-J', 3), message_timestamp: '2026-12-28 15:10:00' }),
+        msg(82, { message_type: 'image', text: null, is_revoked: true, extra_json: albumExtra('ALB-J', 3), message_timestamp: '2026-12-28 15:10:01' }),
+        msg(83, { message_type: 'image', text: '', extra_json: albumExtra('ALB-J', 3), message_timestamp: '2026-12-28 15:10:02' }),
+    ], true);
+    bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 1, 'revoked item in middle must not split album');
+    assert.match(bubbles[0].html, /Pesan ini telah dihapus/);
+    assert.equal(bubbles[0].html.includes('pilihKutipan(82)'), false, 'no reply button on revoked tile');
+});
+
+test('ALB-9: document tile gets full-row class and cariDanLoncat highlights album card for quoted tile', async () => {
+    const t = loadThread();
+    poll(t, [
+        msg(90, { message_type: 'image', text: 'Foto', extra_json: albumExtra('ALB-K', 2), message_timestamp: '2026-12-28 16:00:00' }),
+        msg(91, { message_type: 'document', media_filename: 'desain.pdf', text: '', extra_json: albumExtra('ALB-K', 2), message_timestamp: '2026-12-28 16:00:01' }),
+    ], true);
+    const html = t.container.children.filter((c) => c.dataset.id !== undefined)[0].html;
+    assert.match(html, /inbox-album-tile-doc/);
+
+    let queriedSelector = null;
+    let scrolled = false;
+    const fakeCard = {
+        classList: { added: [], add(c) { this.added.push(c); }, remove() {} },
+    };
+    const fakeTile = {
+        scrollIntoView() { scrolled = true; },
+        closest(sel) { return sel === '.inbox-bubble-album' ? fakeCard : null; },
+    };
+    t.run('threadDikenal.set("91", Object.assign({}, threadDikenal.get("91"), { wa_message_id: "WA-TILE-91" }))');
+    t.ctx.document.querySelector = (sel) => { queriedSelector = sel; return fakeTile; };
+    const found = await t.run('cariDanLoncat("WA-TILE-91", 0)');
+    assert.equal(found, true);
+    assert.equal(queriedSelector, '#threadMessages .inbox-album-tile[data-id="91"]');
+    assert.equal(scrolled, true);
+    assert.equal(fakeCard.classList.added.includes('inbox-bubble-sorot'), true);
+});
+
+test('ALB-10: daftarIdGambarThread collects regular and album photos in order without duplicates', () => {
+    const t = loadThread();
+    const makeImg = (id) => ({
+        closest(sel) {
+            if (sel === '.inbox-album-tile[data-id], .inbox-bubble[data-id]') {
+                return { getAttribute: (name) => name === 'data-id' ? String(id) : null };
+            }
+            return null;
+        },
+    });
+    t.ctx.document.querySelectorAll = (sel) => {
+        if (sel === '#threadMessages img.inbox-media-image') {
+            return [makeImg(10), makeImg(11), makeImg(11), makeImg('album:X:12'), makeImg(12)];
+        }
+        return [];
+    };
+    const ids = t.run('daftarIdGambarThread()');
+    assert.deepEqual(Array.from(ids), [10, 11, 12]);
+
+    // Single photo in thread returns empty list (no arrows shown)
+    t.ctx.document.querySelectorAll = (sel) => {
+        if (sel === '#threadMessages img.inbox-media-image') return [makeImg(10)];
+        return [];
+    };
+    assert.deepEqual(Array.from(t.run('daftarIdGambarThread()')), []);
+});
