@@ -749,8 +749,9 @@ function cariConversationDariInput(e) {
 }
 
 function hapusPencarianConversation() {
-    document.getElementById('inputCariConversation').value = '';
-    jalankanPencarianConversation('');
+    const input = document.getElementById('inputCariConversation');
+    if (input) input.value = '';
+    window.location.reload();
 }
 
 // ================================================================
