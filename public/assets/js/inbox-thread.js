@@ -1559,10 +1559,37 @@ function renderAlbumBubbleHtml(group, expectedCount, albumId) {
         '</div>';
 }
 
+const ALBUM_VISUAL_MIN_ITEMS = 4;
+const ALBUM_VISUAL_MAX_GAP_MS = 10000;
+
+function kandidatAlbumVisual(m) {
+    if (!m || isHandoffTimelineItem(m)) return null;
+    if (m.is_internal === true || m.is_internal === 1 || m.is_internal === '1') return null;
+    if (m.is_revoked === true || m.is_revoked === 1 || m.is_revoked === '1') return null;
+    if (m.message_type !== 'image') return null;
+    if (albumInfoDariPesan(m)) return null;
+
+    const hari = kunciHari(m.message_timestamp);
+    const d = waktuPesan(m.message_timestamp);
+    if (!hari || isNaN(d.getTime())) return null;
+
+    const direction = m.direction === 'outgoing' ? 'outgoing' : 'incoming';
+    const isForwarded = m.is_forwarded === true || m.is_forwarded === 1 || m.is_forwarded === '1';
+    const senderKey = [
+        m.sender_jid ? String(m.sender_jid) : '',
+        m.sent_by_user_id !== null && m.sent_by_user_id !== undefined ? String(m.sent_by_user_id) : '',
+        m.sender_name ? String(m.sender_name) : ''
+    ].join('|');
+
+    return { direction: direction, isForwarded: isForwarded, senderKey: senderKey, hari: hari, timeMs: d.getTime() };
+}
+
 /* Daftar item thread urut tampil (fungsi murni): tombol "Muat pesan lama"
    bila masih ada riwayat, pemisah tanggal (kapsul) sebelum pesan pertama
    tiap hari, dan bubble pesan. Item album berurutan (same album_id, hari,
-   arah) digabung menjadi satu kartu grid. Pemisah bukan pesan. */
+   arah) digabung menjadi satu kartu grid. Cadangan visual ala WhatsApp Web:
+   4+ foto berurutan tanpa album_id (arah, pengirim, status diteruskan sama,
+   jeda <= 10 detik) ikut digabung jadi kartu grid tanpa mengubah DB. */
 function susunItemThread(messages, opsi) {
     const items = [];
     let hariTerakhir = '';
@@ -1601,6 +1628,39 @@ function susunItemThread(messages, opsi) {
                 items.push({
                     key: 'album:' + album.albumId + ':' + group[0].id,
                     html: renderAlbumBubbleHtml(group, expectedCount, album.albumId)
+                });
+                i = j;
+                continue;
+            }
+        }
+
+        const visual = kandidatAlbumVisual(m);
+        if (visual) {
+            const group = [m];
+            let prevTimeMs = visual.timeMs;
+            let j = i + 1;
+
+            while (j < messages.length) {
+                const nextVisual = kandidatAlbumVisual(messages[j]);
+                if (!nextVisual
+                    || nextVisual.direction !== visual.direction
+                    || nextVisual.isForwarded !== visual.isForwarded
+                    || nextVisual.senderKey !== visual.senderKey
+                    || nextVisual.hari !== visual.hari) {
+                    break;
+                }
+                const gapMs = nextVisual.timeMs - prevTimeMs;
+                if (gapMs < 0 || gapMs > ALBUM_VISUAL_MAX_GAP_MS) break;
+                group.push(messages[j]);
+                prevTimeMs = nextVisual.timeMs;
+                j += 1;
+            }
+
+            if (group.length >= ALBUM_VISUAL_MIN_ITEMS) {
+                const visualId = 'visual-' + group[0].id;
+                items.push({
+                    key: 'album:' + visualId + ':' + group[0].id,
+                    html: renderAlbumBubbleHtml(group, null, visualId)
                 });
                 i = j;
                 continue;

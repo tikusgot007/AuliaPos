@@ -1233,3 +1233,93 @@ test('ALB-10: daftarIdGambarThread collects regular and album photos in order wi
     };
     assert.deepEqual(Array.from(t.run('daftarIdGambarThread()')), []);
 });
+
+test('ALB-11: 6 consecutive unannotated images within 10s (WhatsApp Web style) group into one album card', () => {
+    const t = loadThread();
+    const list = [
+        msg(49622, { message_type: 'text', text: 'Cuman test, abaikan', message_timestamp: '2026-12-29 13:01:17' }),
+        msg(49623, { message_type: 'image', text: '', extra_json: null, message_timestamp: '2026-12-29 13:01:31' }),
+        msg(49624, { message_type: 'image', text: '', extra_json: null, message_timestamp: '2026-12-29 13:01:31' }),
+        msg(49625, { message_type: 'image', text: '', extra_json: null, message_timestamp: '2026-12-29 13:01:32' }),
+        msg(49626, { message_type: 'image', text: '', extra_json: null, message_timestamp: '2026-12-29 13:01:32' }),
+        msg(49627, { message_type: 'image', text: '', extra_json: null, message_timestamp: '2026-12-29 13:01:32' }),
+        msg(49628, { message_type: 'image', text: '', extra_json: null, message_timestamp: '2026-12-29 13:01:33' }),
+    ];
+    poll(t, list, true);
+    const bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 2, 'text bubble + one visual album card');
+    assert.equal(bubbles[0].dataset.id, '49622');
+    assert.equal(bubbles[1].dataset.id, 'album:visual-49623:49623');
+    assert.match(bubbles[1].html, /data-album-id="visual-49623"/);
+    assert.match(bubbles[1].html, /inbox-album-grid-3/);
+    assert.match(bubbles[1].html, /Album · 6 foto/);
+    assert.equal((bubbles[1].html.match(/data-id="4962[3-8]"/g) || []).length, 6);
+});
+
+test('ALB-12: 3 consecutive unannotated images stay separate bubbles', () => {
+    const t = loadThread();
+    poll(t, [
+        msg(101, { message_type: 'image', text: '', extra_json: null, message_timestamp: '2026-12-29 10:00:00' }),
+        msg(102, { message_type: 'image', text: '', extra_json: null, message_timestamp: '2026-12-29 10:00:01' }),
+        msg(103, { message_type: 'image', text: '', extra_json: null, message_timestamp: '2026-12-29 10:00:02' }),
+    ], true);
+    const bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 3);
+    assert.equal(bubbles.some((b) => b.html.includes('inbox-bubble-album')), false);
+});
+
+test('ALB-13: gap <= 10s keeps visual album together; gap > 10s splits it', () => {
+    const t = loadThread();
+    poll(t, [
+        msg(111, { message_type: 'image', text: '', message_timestamp: '2026-12-29 10:00:00' }),
+        msg(112, { message_type: 'image', text: '', message_timestamp: '2026-12-29 10:00:10' }),
+        msg(113, { message_type: 'image', text: '', message_timestamp: '2026-12-29 10:00:20' }),
+        msg(114, { message_type: 'image', text: '', message_timestamp: '2026-12-29 10:00:30' }),
+        msg(115, { message_type: 'image', text: '', message_timestamp: '2026-12-29 10:00:41' }),
+        msg(116, { message_type: 'image', text: '', message_timestamp: '2026-12-29 10:00:42' }),
+        msg(117, { message_type: 'image', text: '', message_timestamp: '2026-12-29 10:00:43' }),
+        msg(118, { message_type: 'image', text: '', message_timestamp: '2026-12-29 10:00:44' }),
+    ], true);
+    const bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 2);
+    assert.match(bubbles[0].html, /data-album-id="visual-111"/);
+    assert.match(bubbles[0].html, /Album · 4 foto/);
+    assert.match(bubbles[0].html, /inbox-album-grid-2/);
+    assert.match(bubbles[1].html, /data-album-id="visual-115"/);
+    assert.match(bubbles[1].html, /Album · 4 foto/);
+});
+
+test('ALB-14: direction, sender, forwarded flag, revoked, or non-image splits visual fallback', () => {
+    const t = loadThread();
+    poll(t, [
+        msg(121, { message_type: 'image', sender_jid: 'a@s.whatsapp.net', message_timestamp: '2026-12-29 11:00:00' }),
+        msg(122, { message_type: 'image', sender_jid: 'a@s.whatsapp.net', message_timestamp: '2026-12-29 11:00:01' }),
+        msg(123, { message_type: 'image', sender_jid: 'b@s.whatsapp.net', message_timestamp: '2026-12-29 11:00:02' }),
+        msg(124, { message_type: 'image', sender_jid: 'a@s.whatsapp.net', message_timestamp: '2026-12-29 11:00:03' }),
+        msg(125, { message_type: 'image', sender_jid: 'a@s.whatsapp.net', is_forwarded: true, message_timestamp: '2026-12-29 11:00:04' }),
+        msg(126, { message_type: 'image', sender_jid: 'a@s.whatsapp.net', is_revoked: true, message_timestamp: '2026-12-29 11:00:05' }),
+        msg(127, { message_type: 'image', sender_jid: 'a@s.whatsapp.net', direction: 'outgoing', message_timestamp: '2026-12-29 11:00:06' }),
+        msg(128, { message_type: 'image', sender_jid: 'a@s.whatsapp.net', message_timestamp: '2026-12-29 11:00:07' }),
+    ], true);
+    const bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 8, 'none of the mismatched runs reach 4');
+    assert.equal(bubbles.some((b) => b.html.includes('inbox-bubble-album')), false);
+});
+
+test('ALB-15: visual fallback never merges into an official album_id card', () => {
+    const t = loadThread();
+    poll(t, [
+        msg(131, { message_type: 'image', extra_json: albumExtra('OFFICIAL-1', 2), message_timestamp: '2026-12-29 12:00:00' }),
+        msg(132, { message_type: 'image', extra_json: albumExtra('OFFICIAL-1', 2), message_timestamp: '2026-12-29 12:00:01' }),
+        msg(133, { message_type: 'image', extra_json: null, message_timestamp: '2026-12-29 12:00:02' }),
+        msg(134, { message_type: 'image', extra_json: null, message_timestamp: '2026-12-29 12:00:02' }),
+        msg(135, { message_type: 'image', extra_json: null, message_timestamp: '2026-12-29 12:00:03' }),
+        msg(136, { message_type: 'image', extra_json: null, message_timestamp: '2026-12-29 12:00:03' }),
+    ], true);
+    const bubbles = t.container.children.filter((c) => c.dataset.id !== undefined);
+    assert.equal(bubbles.length, 2);
+    assert.match(bubbles[0].html, /data-album-id="OFFICIAL-1"/);
+    assert.match(bubbles[0].html, /Album · 2 foto/);
+    assert.match(bubbles[1].html, /data-album-id="visual-133"/);
+    assert.match(bubbles[1].html, /Album · 4 foto/);
+});
